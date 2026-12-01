@@ -53,10 +53,9 @@ static int32_t littlefs_block_write(const struct lfs_config *cfg, lfs_block_t bl
 
 static int32_t littlefs_block_erase(const struct lfs_config *cfg, lfs_block_t block)
 {
-    partition_info_t *part_info = hal_flash_get_info(lfs_hdl);
     uint32_t off_set = cfg->block_size * block;
 
-    return partition_erase(lfs_hdl, off_set, cfg->block_size / part_info->sector_size);
+    return partition_erase_size(lfs_hdl, off_set, cfg->block_size);
 }
 
 static int32_t littlefs_block_sync(const struct lfs_config *cfg)
@@ -236,7 +235,7 @@ ERROR:
     return -1;
 }
 
-static int32_t lfs_vfs_open(vfs_file_t *fp, const char *path, int flags)
+static int lfs_vfs_open(vfs_file_t *fp, const char *path, int flags)
 {
     int res;
     char *target_path = NULL;
@@ -274,7 +273,7 @@ static int32_t lfs_vfs_open(vfs_file_t *fp, const char *path, int flags)
     return res;
 }
 
-static int32_t lfs_vfs_close(vfs_file_t *fp)
+static int lfs_vfs_close(vfs_file_t *fp)
 {
     int res = LFS_ERR_INVAL;
     lfs_file_t *file = (lfs_file_t *)(fp->f_arg);
@@ -290,7 +289,7 @@ static int32_t lfs_vfs_close(vfs_file_t *fp)
     return res;
 }
 
-static int32_t lfs_vfs_read(vfs_file_t *fp, char *buf, uint32_t len)
+static ssize_t lfs_vfs_read(vfs_file_t *fp, char *buf, size_t len)
 {
     int nbytes;
 
@@ -303,7 +302,7 @@ static int32_t lfs_vfs_read(vfs_file_t *fp, char *buf, uint32_t len)
     return nbytes;
 }
 
-static int32_t lfs_vfs_write(vfs_file_t *fp, const char *buf, uint32_t len)
+static ssize_t lfs_vfs_write(vfs_file_t *fp, const char *buf, size_t len)
 {
     int nbytes;
 
@@ -316,7 +315,7 @@ static int32_t lfs_vfs_write(vfs_file_t *fp, const char *buf, uint32_t len)
     return nbytes;
 }
 
-static uint32_t lfs_vfs_lseek(vfs_file_t *fp, int64_t off, int32_t whence)
+static off_t lfs_vfs_lseek(vfs_file_t *fp, off_t off, int whence)
 {
     off_t res;
 
@@ -329,7 +328,7 @@ static uint32_t lfs_vfs_lseek(vfs_file_t *fp, int64_t off, int32_t whence)
     return res;
 }
 
-static int32_t lfs_vfs_sync(vfs_file_t *fp)
+static int lfs_vfs_sync(vfs_file_t *fp)
 {
     int res;
 
@@ -342,7 +341,7 @@ static int32_t lfs_vfs_sync(vfs_file_t *fp)
     return res;
 }
 
-static int32_t lfs_vfs_fstat(vfs_file_t *fp, vfs_stat_t *st)
+static int lfs_vfs_fstat(vfs_file_t *fp, vfs_stat_t *st)
 {
     struct lfs_info s;
     int32_t ret;
@@ -367,7 +366,7 @@ static int32_t lfs_vfs_fstat(vfs_file_t *fp, vfs_stat_t *st)
     return ret;
 }
 
-static int32_t lfs_vfs_stat(vfs_file_t *fp, const char *path, vfs_stat_t *st)
+static int lfs_vfs_stat(vfs_file_t *fp, const char *path, vfs_stat_t *st)
 {
     struct lfs_info s;
     int res;
@@ -392,7 +391,7 @@ static int32_t lfs_vfs_stat(vfs_file_t *fp, const char *path, vfs_stat_t *st)
     return res;
 }
 
-static int32_t lfs_vfs_access(vfs_file_t *fp, const char *path, int mode)
+static int lfs_vfs_access(vfs_file_t *fp, const char *path, int mode)
 {
     vfs_stat_t s;
     int ret;
@@ -411,7 +410,7 @@ static int32_t lfs_vfs_access(vfs_file_t *fp, const char *path, int mode)
     return ret;
 }
 
-static int32_t lfs_vfs_statfs(vfs_file_t *fp, const char *path, vfs_statfs_t *sfs)
+static int lfs_vfs_statfs(vfs_file_t *fp, const char *path, vfs_statfs_t *sfs)
 {
     int32_t block_used;
     int ret;
@@ -435,7 +434,7 @@ static int32_t lfs_vfs_statfs(vfs_file_t *fp, const char *path, vfs_statfs_t *sf
     return ret;
 }
 
-static int32_t lfs_vfs_remove(vfs_file_t *fp, const char *path)
+static int lfs_vfs_remove(vfs_file_t *fp, const char *path)
 {
     int res;
     char *target_path = NULL;
@@ -453,7 +452,7 @@ static int32_t lfs_vfs_remove(vfs_file_t *fp, const char *path)
     return res;
 }
 
-static int32_t lfs_vfs_rename(vfs_file_t *fp, const char *oldpath, const char *newpath)
+static int lfs_vfs_rename(vfs_file_t *fp, const char *oldpath, const char *newpath)
 {
     int32_t ret;
 
@@ -544,7 +543,7 @@ static vfs_dirent_t *lfs_vfs_readdir(vfs_file_t *fp, vfs_dir_t *dir)
     return &lfsvfs_dir->cur_dirent;
 }
 
-static int32_t lfs_vfs_closedir(vfs_file_t *fp, vfs_dir_t *dir)
+static int lfs_vfs_closedir(vfs_file_t *fp, vfs_dir_t *dir)
 {
     lfsvfs_dir_t *lfsvfs_dir = (lfsvfs_dir_t *)dir;
     int32_t ret;
@@ -565,7 +564,7 @@ static int32_t lfs_vfs_closedir(vfs_file_t *fp, vfs_dir_t *dir)
     return ret;
 }
 
-static int32_t lfs_vfs_mkdir(vfs_file_t *fp, const char *path)
+static int lfs_vfs_mkdir(vfs_file_t *fp, const char *path)
 {
     int32_t ret;
     char *pathname = NULL;
@@ -584,7 +583,7 @@ static int32_t lfs_vfs_mkdir(vfs_file_t *fp, const char *path)
     return ret;
 }
 
-static int32_t lfs_vfs_rmdir (vfs_file_t *fp, const char *path)
+static int lfs_vfs_rmdir (vfs_file_t *fp, const char *path)
 {
     int32_t ret;
     char *pathname = NULL;
@@ -616,7 +615,7 @@ static void lfs_vfs_rewinddir(vfs_file_t *fp, vfs_dir_t *dir)
     lfs_unlock(g_lfs_manager.lock);
 }
 
-static int32_t lfs_vfs_telldir(vfs_file_t *fp, vfs_dir_t *dir)
+static long lfs_vfs_telldir(vfs_file_t *fp, vfs_dir_t *dir)
 {
     lfsvfs_dir_t *lfsvfs_dir = (lfsvfs_dir_t *)dir;
     int32_t ret;
@@ -632,7 +631,7 @@ static int32_t lfs_vfs_telldir(vfs_file_t *fp, vfs_dir_t *dir)
     return lfs_ret_value_convert(ret);
 }
 
-static void lfs_vfs_seekdir(vfs_file_t *fp, vfs_dir_t *dir, int32_t loc)
+static void lfs_vfs_seekdir(vfs_file_t *fp, vfs_dir_t *dir, long loc)
 {
     lfsvfs_dir_t *lfsvfs_dir = (lfsvfs_dir_t*)dir;
 
@@ -645,12 +644,12 @@ static void lfs_vfs_seekdir(vfs_file_t *fp, vfs_dir_t *dir, int32_t loc)
     lfs_unlock(g_lfs_manager.lock);
 }
 
-static int32_t lfs_vfs_utime(vfs_file_t *fp, const char *path, const vfs_utimbuf_t *times)
+static int lfs_vfs_utime(vfs_file_t *fp, const char *path, const vfs_utimbuf_t *times)
 {
     return lfs_ret_value_convert(LFS_ERR_OK);
 }
 
-static int32_t lfs_vfs_truncate(vfs_file_t *fp, int64_t size)
+static int lfs_vfs_truncate(vfs_file_t *fp, off_t size)
 {
     int32_t ret;
 
@@ -663,8 +662,7 @@ static int32_t lfs_vfs_truncate(vfs_file_t *fp, int64_t size)
     return lfs_ret_value_convert(ret);
 }
 
-
-static vfs_filesystem_ops_t littlefs_ops = {
+static const vfs_fs_ops_t littlefs_ops = {
     .open       = &lfs_vfs_open,
     .close      = &lfs_vfs_close,
     .read       = &lfs_vfs_read,
@@ -737,15 +735,23 @@ int lfs_vfs_unmount(void)
 
 int32_t vfs_lfs_register(char *partition_desc)
 {
-    lfs_hdl = partition_open(partition_desc);
+    return vfs_lfs_register_with_path(partition_desc, (const char *)LFS_MOUNTPOINT);
+}
 
+int32_t vfs_lfs_register_with_path(char *partition_desc, const char *path)
+{
+    if (partition_desc == NULL || path == NULL) {
+        return -EINVAL;
+    }
+    lfs_mount_path = strdup(path);
+    if (lfs_mount_path == NULL) {
+        return -ENOMEM;
+    }
+    lfs_hdl = partition_open(partition_desc);
     aos_check(lfs_hdl > 0, EIO);
 
-    lfs_mount_path = (char *)aos_malloc(sizeof(LFS_MOUNTPOINT) + 1);
-    sprintf(lfs_mount_path, "%s", LFS_MOUNTPOINT);
-
     // block device configuration
-    partition_info_t *part_info = hal_flash_get_info(lfs_hdl);
+    partition_info_t *part_info = partition_info_get(lfs_hdl);
 #ifdef CONFIG_LFS_BLOCK_SIZE
     default_cfg.block_size     = LFS_BLOCK_SIZE;
 #else
@@ -799,9 +805,12 @@ int32_t vfs_lfs_register(char *partition_desc)
 
 int32_t vfs_lfs_unregister(void)
 {
+    int ret;
+
     lfs_vfs_unmount();
     partition_close(lfs_hdl);
-    vfs_unregister_fs(lfs_mount_path);
-    free(lfs_mount_path);
-    return 0;
+    ret = vfs_unregister_fs(lfs_mount_path);
+    if (lfs_mount_path)
+        free(lfs_mount_path);
+    return ret;
 }

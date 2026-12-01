@@ -49,7 +49,6 @@ build_config:
   cflag: '-fsigned-char -Werror=all -fdiagnostics-color=always -O3'
   cxxflag: '-fsigned-char -fPIC -Werror=all -fdiagnostics-color=always -std=gnu++11 -O3'
   internal_include:
-    - include
   include:
     - ../include
     - ../include/cvimath

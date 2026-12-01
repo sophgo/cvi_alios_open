@@ -68,7 +68,7 @@ struct cli_status {
 
 static struct cli_status *g_cli = NULL;
 extern cli_console cli_uart_console;
-extern void hal_reboot(void);
+
 #if CLI_IOBOX_ENABLE
 extern uint32_t vfs_get_match_dev_node(const char *name, char *match_name, int match_name_buf_len);
 #endif
@@ -78,13 +78,14 @@ int32_t cli_printf(const char *fmt, ...);
 static inline void cli_prefix_print(void)
 {
 #if CLI_IOBOX_ENABLE
+#ifndef PATH_MAX
+#define PATH_MAX    1024
+#endif
     char _buf[PATH_MAX] = {0};
     cli_printf("(%s:%s)"PROMPT, cli_task_get_console_name(),
                getcwd(_buf, sizeof(_buf)));
 #else
-#if defined(CONFIG_DW_UART) && (CONFIG_DW_UART == 1)
     cli_printf("(%s)"PROMPT, cli_task_get_console_name());
-#endif
 #endif
 }
 
@@ -497,8 +498,11 @@ static void cli_tab_complete_path(char *inbuf, uint32_t *idx)
             char dname[256] = {0};
             if (S_ISDIR(s.st_mode))
                 snprintf(dname, 256, "%s%s", entry->d_name, "/");
-            else
-                snprintf(dname, 256, "%s", entry->d_name);
+            else {
+                // not list files
+                continue;
+                // snprintf(dname, 256, "%s", entry->d_name);
+            }
 
             if (match_all) {
                 match_count++;
@@ -584,6 +588,10 @@ redraw:
             inbuf[len++] = '/';
         inbuf[len] = '\0';
     }
+
+    len = strlen(inbuf);
+    if (len > 1 && (inbuf[len - 1] == '/' && inbuf[len - 2] == ' '))
+        inbuf[len - 1] = '\0';
 
     if (m >= 2 || match_all) {
         cli_prefix_print();
@@ -708,7 +716,7 @@ static void cli_down_history(char *inaddr)
  *  Ctrl K               Delete to the end of the line
  *  Ctrl U               Delete the entire line
  */
-static int32_t cli_get_input(char *inbuf, uint32_t size)
+int32_t cli_get_input(char *inbuf, uint32_t size)
 {
     char c;
     uint32_t i;
@@ -1021,7 +1029,7 @@ void cli_main(void *data)
                    "             Welcome to AliOS Things          ");
     }
 
-#if CLI_IOBOX_ENABLE
+#if 0
     ret = aos_chdir(CONFIG_LFS_MOUNTPOINT);
     if (ret != 0) {
         cli_printf("Failed to change to %s, errno: %d\r\n",
@@ -1081,113 +1089,17 @@ void cli_main(void *data)
     check_console_task_exit();
 }
 
-#if defined(CONFIG_VIRTUAL_UART) && (CONFIG_VIRTUAL_UART == 1)
-#include <drv/common.h>
-
-extern int ipcm_port_get_shm_info(unsigned int *pool_paddr, unsigned int *pool_size);
-
-#define PANIC_CMD_BUF_LEN 1024
-#define CMD_HEAD_MAGIC 0x7269
-
-typedef struct _PANIC_LOG_CMD_HEAD {
-	unsigned short magic;
-	unsigned short cmd_len; // cmd buf len
-	unsigned short wr_pos;
-	unsigned short rd_pos;
-	char cmd_content[0];
-} PANIC_LOG_CMD_HEAD;
-
-// static int b_alios_panic = 0;
-
-static PANIC_LOG_CMD_HEAD *painc_cmd_head = NULL;
-static unsigned short painc_cmd_buf_len = 0;
-
-static void virt_uart_painc_log_init(void)
-{
-    unsigned int pool_paddr, pool_size = 0;
-    //ipcm_port_get_shm_info(&pool_paddr, &pool_size);
-    painc_cmd_head = (PANIC_LOG_CMD_HEAD *)(unsigned long)(pool_paddr + pool_size - 2*1024);
-    painc_cmd_buf_len = PANIC_CMD_BUF_LEN - (unsigned short)(unsigned long)&(((PANIC_LOG_CMD_HEAD *)0)->cmd_content);
-    cli_printf("painc_cmd_head:%lx painc_cmd_buf_len:%u\r\n", (unsigned long)painc_cmd_head, painc_cmd_buf_len);
-    cli_printf("(panic)#");
-    painc_cmd_head->magic = CMD_HEAD_MAGIC;
-    painc_cmd_head->cmd_len = 0;
-    painc_cmd_head->wr_pos = 0;
-    painc_cmd_head->rd_pos = 0;
-    // flush head
-    //CVI_IPCM_FlushData(painc_cmd_head, 64);
-}
-
-static int virt_uart_painc_get_input(char *inbuf, uint32_t size)
-{
-    int cnt = 0;
-    int cmd_len = 0;
-	char *p_cmd = painc_cmd_head->cmd_content;
-    // invild cache
-    CVI_IPCM_InvData(painc_cmd_head, 64);
-    while (painc_cmd_head->wr_pos == painc_cmd_head->rd_pos) {
-        udelay(1000); // wait for linux write cmd
-        cnt++;
-        if ((cnt % 200) == 0) {
-            CVI_IPCM_InvData(painc_cmd_head, 64); // invalid every 200ms
-            cnt = 0;
-        }
-        if (cnt >= 1000) {
-            return 0;
-        }
-    }
-    // invalid cmd
-    CVI_IPCM_InvData(painc_cmd_head, PANIC_CMD_BUF_LEN);
-    // copy cmd
-    if (painc_cmd_head->rd_pos + painc_cmd_head->cmd_len <= painc_cmd_buf_len) {
-        memcpy(inbuf, p_cmd + painc_cmd_head->rd_pos, painc_cmd_head->cmd_len);
-    } else {
-		unsigned short len_pre = painc_cmd_buf_len - painc_cmd_head->rd_pos;
-		unsigned short len_post = painc_cmd_head->cmd_len - len_pre;
-        memcpy(inbuf, p_cmd + painc_cmd_head->rd_pos, len_pre);
-        memcpy(inbuf + len_pre, p_cmd, len_post);
-    }
-
-    cmd_len = painc_cmd_head->cmd_len;
-    while(cmd_len > 0) {
-        if ((inbuf[cmd_len-1] == '\n') || (inbuf[cmd_len-1] == '\r')) { // delete last \r \n
-            inbuf[cmd_len-1] = '\0';
-            cmd_len--;
-        } else {
-            break;
-        }
-    }
-
-    // cli_printf("AL: recv %s\r\n", inbuf);
-
-    // update rd pos
-    painc_cmd_head->rd_pos = painc_cmd_head->wr_pos;
-    painc_cmd_head->cmd_len = 0;
-    // flush head
-    CVI_IPCM_FlushData(painc_cmd_head, 64);
-
-    return cmd_len;
-}
-#endif
-
 void cli_main_panic(void)
 {
     int32_t ret;
     char *msg = NULL;
     char cli_console_inbuf[CLI_INBUF_SIZE] = {0};
 
-#if defined(CONFIG_VIRTUAL_UART) && (CONFIG_VIRTUAL_UART == 1)
-    virt_uart_painc_log_init();
-#endif
     /* set uart console for panic*/
     cli_task_set_console((void *)&cli_uart_console);
 
     while (1) {
-#if defined(CONFIG_VIRTUAL_UART) && (CONFIG_VIRTUAL_UART == 1)
-        if (virt_uart_painc_get_input(cli_console_inbuf, CLI_INBUF_SIZE) != 0) {
-#else
         if (cli_get_input(cli_console_inbuf, CLI_INBUF_SIZE) != 0) {
-#endif
             msg = cli_console_inbuf;
 
             if (strlen((const char *)cli_console_inbuf) > 0) {
@@ -1241,7 +1153,6 @@ void usr_cli_register_init(void)
         ret = cli_register_command(cmd);
         if (ret != CLI_OK) {
             cli_printf("usr cli register fail\n");
-            cli_free(cmd);
             return;
         }
     }
@@ -1275,13 +1186,19 @@ static void help_cmd(char *buf, int len, int argc, char **argv)
 
 static void reboot_cmd(char *buf, int len, int argc, char **argv)
 {
-    hal_reboot();
+    aos_reboot();
+}
+
+static void poweroff_cmd(char *buf, int len, int argc, char **argv)
+{
+	aos_poweroff();
 }
 
 static const struct cli_command built_ins[] = {
-    /*cli self*/
-    {"help", "print this", help_cmd},
-    {"reboot", "reboot system", reboot_cmd},
+	/*cli self*/
+	{"help", "print this", help_cmd},
+	{"reboot", "reboot system", reboot_cmd},
+	{"poweroff", "poweroff system", poweroff_cmd},
 };
 
 static int32_t cli_register_default_commands(void)
@@ -1315,11 +1232,7 @@ int32_t cli_init(void)
     }
 
     g_cli->inited = 1;
-#if defined(CONFIG_VIRTUAL_UART) && (CONFIG_VIRTUAL_UART == 1)
-    g_cli->echo_disabled = 1;
-#else
     g_cli->echo_disabled = 0;
-#endif
 
     ret = cli_register_default_commands();
     if (ret != CLI_OK) {

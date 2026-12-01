@@ -1,3 +1,5 @@
+#if CONFIG_APP_VENC_SUPPORT
+
 #include "board.h"
 #include <aos/aos.h>
 #include <aos/kernel.h>
@@ -17,7 +19,7 @@
 #include "vfs.h"
 #include "media_video.h"
 #include "cvi_param.h"
-//#include "rtsp_func.h"
+#include "rtsp_func.h"
 
 #define cvi_printf printf
 
@@ -161,3 +163,5 @@ void media_stop_venc(int32_t argc, char **argv)
 
 ALIOS_CLI_CMD_REGISTER(media_start_venc, media_start_venc, media start venc);
 ALIOS_CLI_CMD_REGISTER(media_stop_venc, media_stop_venc, media stop venc);
+
+#endif /* (CONFIG_APP_VENC_SUPPORT) */

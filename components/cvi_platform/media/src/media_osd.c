@@ -1,3 +1,4 @@
+
 #include "media_osd.h"
 #include <sys/prctl.h>
 #include <pthread.h>
@@ -7,7 +8,7 @@
 #include <unistd.h>
 #include "loadbmp.h"
 #include <math.h>
-//#include "fatfs_vfs.h"
+// #include "fatfs_vfs.h"
 #if (CONFIG_DEBUG_CVITEST_CLIMODE == 0)
 #include <fontmod.h>
 #else
@@ -24,6 +25,10 @@ extern unsigned char g_fontLib[];
 #if !defined(MAX)
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #endif
+
+#ifndef SD_FATFS_MOUNTPOINT
+#define SD_FATFS_MOUNTPOINT "/mnt/sd"
+#endif
 #define BYTE_BITS				8
 #define NOASCII_CHARACTER_BYTES 2
 #define OSD_LIB_FONT_W			24
@@ -32,10 +37,7 @@ extern unsigned char g_fontLib[];
 #define IsASCII(a)              (((a) >= 0x00 && (a) <= 0x7F) ? 1 : 0)
 #define STRING_X 60 //相对与Vpss左侧开始计算 加上字符串长度不可以超过最大宽度
 #define STRING_Y 20 //相对与Vpss左侧开始计算 加上字符串高度不可以超过最大高度
-
-//#define PICTUREFILENAME SD_FATFS_MOUNTPOINT"/dog.bmp"
-#define PICTUREFILENAME "/dog.bmp"
-
+#define PICTUREFILENAME SD_FATFS_MOUNTPOINT"/dog.bmp"
 #define PICTURE_X  20 //相对与Vpss左侧开始计算 加上图片长度不可以超过最大宽度
 #define PICTURE_Y  20 //相对与Vpss顶部开始计算 加上图片高度不可以超过最大高度
 #define OSDSTRING "00:00:00"
@@ -247,7 +249,10 @@ CVI_VOID *APP_OSDTimeStamp_Task(CVI_VOID *args)
     }
     while (pstAppOsd ->s32Enable) {
         CVI_RGN_GetDisplayAttr(pstAppOsd->s32Handle, &pstAppOsd->stChn, &stChnAttr);
-        memset(pu32Color, 0xffff, sizeof(CVI_U32) * s32StrLen);
+        if (stChnAttr.unChnAttr.stOverlayChn.stInvertColor.bInvColEn)
+            CVI_RGN_Invert_Color(pstAppOsd->s32Handle, &pstAppOsd->stChn, pu32Color);
+        else
+            memset(pu32Color, 0xffff, sizeof(CVI_U32) * s32StrLen);
         APP_OSD_GetTimeStr(NULL, szStr, OSD_LEN_MAXSIZE);
         stBitmap.u32Width = pstAppOsd->Pos.u32Width;
         stBitmap.u32Height = pstAppOsd->Pos.u32Height;
@@ -375,8 +380,8 @@ CVI_S32 APP_OSD_Create(APP_OSD_S *pstAppOsd)
         return CVI_FAILURE;
     }
     RECT_S Pos = {0};
-    RGN_ATTR_S stRegion ;
-    RGN_CHN_ATTR_S stChnAttr;
+    RGN_ATTR_S stRegion = {0};
+    RGN_CHN_ATTR_S stChnAttr = {0};
     CVI_S32 s32Ret = CVI_FAILURE;
 
     if (APP_OSD_GetRoationPos(pstAppOsd, &Pos) != CVI_SUCCESS) {
@@ -398,8 +403,13 @@ CVI_S32 APP_OSD_Create(APP_OSD_S *pstAppOsd)
     stChnAttr.bShow = CVI_TRUE;
     stChnAttr.enType = OVERLAY_RGN;
     stChnAttr.unChnAttr.stOverlayChn.u32Layer = 0;
+    stChnAttr.unChnAttr.stOverlayChn.stInvertColor.stInvColArea.u32Width = OSD_LIB_FONT_W;
+    stChnAttr.unChnAttr.stOverlayChn.stInvertColor.stInvColArea.u32Height = OSD_LIB_FONT_H;
+    stChnAttr.unChnAttr.stOverlayChn.stInvertColor.u32LumThresh = 128;
+    stChnAttr.unChnAttr.stOverlayChn.stInvertColor.enChgMod = MORETHAN_LUM_THRESH;
     stChnAttr.unChnAttr.stOverlayChn.stPoint.s32X = Pos.s32X;
     stChnAttr.unChnAttr.stOverlayChn.stPoint.s32Y = Pos.s32Y;
+    stChnAttr.unChnAttr.stOverlayChn.stInvertColor.bInvColEn = CVI_FALSE;
     s32Ret = CVI_RGN_AttachToChn(pstAppOsd->s32Handle, &pstAppOsd->stChn, &stChnAttr);
     if (s32Ret != CVI_SUCCESS) {
         printf("CVI_RGN_AttachToChn failed with %#x!\n", s32Ret);
@@ -450,7 +460,10 @@ CVI_S32 APP_OSD_SetString(APP_OSD_S *pstAppOsd, CVI_S32 s32Handle, CVI_CHAR *Str
         goto EXIT;
     }
     CVI_RGN_GetDisplayAttr(pstTempAppOsd->s32Handle, &pstTempAppOsd->stChn, &stChnAttr);
-    memset(pu32Color, 0xffff, sizeof(CVI_U32) * strlen(String));
+    if (stChnAttr.unChnAttr.stOverlayChn.stInvertColor.bInvColEn)
+        CVI_RGN_Invert_Color(pstTempAppOsd->s32Handle, &pstTempAppOsd->stChn, pu32Color);
+    else
+        memset(pu32Color, 0xffff, sizeof(CVI_U32) * strlen(String));
     stBitmap.u32Width = OSD_LIB_FONT_W * (strlen(String) - MediaOsd_GetNonASCNum(String, strlen(String)));
     stBitmap.u32Height = OSD_LIB_FONT_H;
     stBitmap.pData = malloc(2 * stBitmap.u32Width * stBitmap.u32Height);

@@ -20,8 +20,16 @@ extern char *cvikernel_get_chip_info_1822(void);
 extern void cvikernel_init_1822(
     cvk_reg_info_t *req_info,
     cvk_context_t *context);
-extern char *cvikernel_get_chip_info_mars(void);
-extern void cvikernel_init_mars(
+extern char *cvikernel_get_chip_info_cv181x(void);
+extern void cvikernel_init_cv181x(
+    cvk_reg_info_t *req_info,
+    cvk_context_t *context);
+extern char *cvikernel_get_chip_info_cv180x(void);
+extern void cvikernel_init_cv180x(
+    cvk_reg_info_t *req_info,
+    cvk_context_t *context);
+extern char *cvikernel_get_chip_info_cv190x(void);
+extern void cvikernel_init_cv190x(
     cvk_reg_info_t *req_info,
     cvk_context_t *context);
 
@@ -32,7 +40,15 @@ typedef struct chip_query_info {
 
 // Supported chips
 static chip_query_info_t cvikernel_chip_list[] = {
-  {cvikernel_get_chip_info_mars, cvikernel_init_mars}
+#if __CV181X__ == 1
+  {cvikernel_get_chip_info_cv181x, cvikernel_init_cv181x}
+#endif
+#if __CV180X__ == 1
+  {cvikernel_get_chip_info_cv180x, cvikernel_init_cv180x}
+#endif
+#if __CV190X__ == 1
+  {cvikernel_get_chip_info_cv190x, cvikernel_init_cv190x}
+#endif
 };
 #define NUM_DEVICES (sizeof(cvikernel_chip_list)/sizeof(chip_query_info_t))
 

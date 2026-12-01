@@ -59,7 +59,6 @@ typedef enum{
     PIN_I2S_SDI,
     PIN_I2S_SDO
 }csi_pin_i2s_t;
- 
 
 extern uint32_t target_pin_to_devidx(pin_name_t pin_name, const cvi_pinmap_t *pinmap);
 extern uint32_t target_pin_to_channel(pin_name_t pin_name, const cvi_pinmap_t *pinmap);

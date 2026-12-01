@@ -130,7 +130,7 @@ int kv_init(kv_t *kv, uint8_t *mem, int block_num, int block_size)
     for (i = 0; i < block_num; i++) {
         kv->blocks[i].kv = kv;
         kv->blocks[i].id = i;
-        kvblock_init(kv->blocks + i, mem + i * block_size, block_size);
+        kvblock_init(kv->blocks + i, mem + i * block_size, block_size - BLOCK_RESERVE_SPACE);
 
         int v = kvblock_free_size(kv->blocks + i);
         if (v >= gc_size && v > 4) {
@@ -447,6 +447,8 @@ int kv_reset(kv_t *kv)
         kvblock_reset(kv->blocks + i);
 #if CONFIG_KV_ENABLE_CACHE
     memset(kv->nodes, 0xff, kv->node_nb * sizeof(cache_node_t));
+    hash_uninit(&kv->map);
+    hash_init(&kv->map, CONFIG_KV_HASH_BUCKET);
 #endif
 
     return 0;

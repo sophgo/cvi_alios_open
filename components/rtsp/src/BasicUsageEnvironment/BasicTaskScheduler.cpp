@@ -59,32 +59,31 @@ void BasicTaskScheduler::schedulerTickTask() {
   scheduleDelayedTask(fMaxSchedulerGranularity, schedulerTickTask, this);
 }
 
-#ifndef MILLION
-#define MILLION 1000000
+#ifndef CONFIG_RTSP_MILLION //RTSP超时时间
+#define CONFIG_RTSP_MILLION 1000000
 #endif
 
 void BasicTaskScheduler::SingleStep(unsigned maxDelayTime) {
   fd_set readSet = fReadSet; // make a copy for this select() call
   fd_set writeSet = fWriteSet; // ditto
   fd_set exceptionSet = fExceptionSet; // ditto
-
   DelayInterval const& timeToDelay = fDelayQueue.timeToNextAlarm();
   struct timeval tv_timeToDelay;
   tv_timeToDelay.tv_sec = timeToDelay.seconds();
   tv_timeToDelay.tv_usec = timeToDelay.useconds();
   // Very large "tv_sec" values cause select() to fail.
   // Don't make it any larger than 1 million seconds (11.5 days)
-  const long MAX_TV_SEC = MILLION;
+  const long MAX_TV_SEC = CONFIG_RTSP_MILLION;
   if (tv_timeToDelay.tv_sec > MAX_TV_SEC) {
     tv_timeToDelay.tv_sec = MAX_TV_SEC;
   }
   // Also check our "maxDelayTime" parameter (if it's > 0):
   if (maxDelayTime > 0 &&
-      (tv_timeToDelay.tv_sec > (long)maxDelayTime/MILLION ||
-       (tv_timeToDelay.tv_sec == (long)maxDelayTime/MILLION &&
-	tv_timeToDelay.tv_usec > (long)maxDelayTime%MILLION))) {
-    tv_timeToDelay.tv_sec = maxDelayTime/MILLION;
-    tv_timeToDelay.tv_usec = maxDelayTime%MILLION;
+      (tv_timeToDelay.tv_sec > (long)maxDelayTime/CONFIG_RTSP_MILLION ||
+       (tv_timeToDelay.tv_sec == (long)maxDelayTime/CONFIG_RTSP_MILLION &&
+	tv_timeToDelay.tv_usec > (long)maxDelayTime%CONFIG_RTSP_MILLION))) {
+    tv_timeToDelay.tv_sec = maxDelayTime/CONFIG_RTSP_MILLION;
+    tv_timeToDelay.tv_usec = maxDelayTime%CONFIG_RTSP_MILLION;
   }
 
   int selectResult = select(fMaxNumSockets, &readSet, &writeSet, &exceptionSet, &tv_timeToDelay);

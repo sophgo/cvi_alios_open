@@ -140,7 +140,7 @@ typedef struct {
   \return      Error code
 */
 csi_error_t csi_spiflash_spi_init(csi_spiflash_t *spiflash, uint32_t spi_idx, void *spi_cs_callback);
-
+csi_error_t csi_spiflash_get_unique_id(csi_spiflash_t *spiflash, void *buffer, uint32_t len);
 /**
   \brief       Initialize SPIFLASH with qspi controler  and probe flash device
   \param[in]   spiflash    SPIFLASH handle
@@ -281,6 +281,11 @@ csi_error_t csi_spiflash_release_power_down(csi_spiflash_t *spiflash);
   \return      none
 */
 void csi_spiflash_power_down(csi_spiflash_t *spiflash);
+
+/* Report whether the probed part supports high-speed (>104MHz) reads.
+ * Return 1 if high-speed capable (e.g. ZB25VQ64D), 0 otherwise.
+ */
+int hal_spiflash_is_hs_capable(void);
 
 #ifdef __cplusplus
 }

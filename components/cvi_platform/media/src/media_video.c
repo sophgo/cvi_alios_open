@@ -1,14 +1,18 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include <string.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
 #include <aos/cli.h>
+#include "sys/prctl.h"
 #include "media_video.h"
 #include "rtos_types.h"
 #include "cvi_common.h"
 #include "cvi_comm_sys.h"
 #include "cvi_comm_vi.h"
-#include "sensor_cfg.h"
+#include "common_vi.h"
 #include "cvi_type.h"
 #include "cvi_param.h"
 #include "cvi_vb.h"
@@ -16,242 +20,160 @@
 #include "cvi_vi.h"
 #include "cvi_vpss.h"
 #include "cvi_isp.h"
-#include "cvi_sensor.h"
-#include "cvi_mipi.h"
 #include "cvi_buffer.h"
 #include "cvi_math.h"
-#include "cvi_comm_cif.h"
-#include "cvi_sns_ctrl.h"
-#include "cvi_mipi_tx.h"
-#if (!defined(CONFIG_SUPPORT_VO) || (CONFIG_SUPPORT_VO))
-#include "dsi_panels.h"
-#include "media_logo.h"
+
+#include "base_uapi.h"
+#include "sys_uapi.h"
+#include "vi_uapi.h"
+#include "rgn_uapi.h"
+#include "ldc_uapi.h"
+#include "vpss_uapi.h"
+#include "cvi_mipi.h"
+
+#if (CONFIG_SUPPORT_TEST_IVE == 1)
+#include "cvi_ive_interface.h"
 #endif
-#include "cvi_gdc.h"
+
 #include "cvi_vo.h"
 #include "cvi_venc.h"
 #include "cvi_region.h"
 
 #include "cvi_ae_comm.h"
+
+extern int base_driver_init(void);
+extern void base_driver_exit(void);
+extern int sys_driver_init(void);
+extern void sys_driver_exit(void);
+extern int snsr_i2c_driver_init(void);
+extern void snsr_i2c_driver_exit(void);
+extern int vi_driver_init(void);
+extern void vi_driver_exit(void);
+extern int vpss_driver_init(void);
+extern void vpss_driver_exit(void);
+extern int rgn_driver_init(void);
+extern void rgn_driver_exit(void);
+extern int ldc_driver_init(void);
+extern void ldc_driver_exit(void);
 #include "cvi_awb_comm.h"
 #include "cvi_awb.h"
 #include "cvi_ae.h"
 #include "cvi_bin.h"
-#include "drv/common.h"
-#if (CONFIG_CV184X_SLT)
-#include "md5sum.h"
-#endif
-
-#if CONFIG_DUALOS_NO_CROP
 #include "app_ai.h"
-#include "drv/efuse.h"
-#include "cvi_efuse.h"
-#endif //#if CONFIG_DUALOS_NO_CROP
+#include "cvi_phobos3_compat.h"
+#include "cvi_sys.h"
+#include "gui_display.h"
 
-static PARAM_VENC_CFG_S *g_pstVencCfg = NULL;
-int MEDIA_VIDEO_Init(CVI_BOOL isRawReplayMode);
-int MEDIA_VIDEO_Deinit(CVI_BOOL isRawReplayMode);
+#include <yoc/partition.h>
+#include "cvi_gdc.h"
+#include "vfs.h"
 
-SENSOR_CFG_S gstSensorCfg = {0};
+#if CONFIG_APP_DUMP_FRAME
+#include <drv/tick.h>
 
-#if 0
-CVI_S32 _getFileSize(FILE *fp, CVI_U32 *size)
-{
-	CVI_S32 ret = CVI_SUCCESS;
-
-	fseek(fp, 0L, SEEK_END);
-	*size = ftell(fp);
-	rewind(fp);
-
-	return ret;
-}
-
-void * load_para_from_bin(void *data)
-{
-	CVI_S32 ret = CVI_SUCCESS;
-	FILE *fp = NULL;
-	CVI_U8 *buf = NULL;
-	CVI_CHAR binName[BIN_FILE_LENGTH] = { 0 };
-	CVI_U32 u32TempLen = 0, u32FileSize = 0;
-	enum CVI_BIN_SECTION_ID id = (enum CVI_BIN_SECTION_ID)data;
-
-	CVI_BIN_GetBinName(binName);
-	fp = fopen((const CVI_CHAR *)binName, "rb");
-	if (fp == NULL) {
-		MEDIABUG_PRINTF("Can't find bin(%s)\n", binName);
-		ret = CVI_FAILURE;
-		goto ERROR_HANDLER;
-	}
-	_getFileSize(fp, &u32FileSize);
-
-	buf = (CVI_U8 *)malloc(u32FileSize);
-	if (buf == NULL) {
-		ret = CVI_FAILURE;
-		MEDIABUG_PRINTF("Allocate memory fail\n");
-		goto ERROR_HANDLER;
-	}
-	u32TempLen = fread(buf, u32FileSize, 1, fp);
-	if (u32TempLen <= 0) {
-		MEDIABUG_PRINTF("read data to buff fail!\n");
-		ret = CVI_FAILURE;
-		goto ERROR_HANDLER;
-	}
-
-	if (id >= CVI_BIN_ID_ISP0 && id <= CVI_BIN_ID_ISP3) {
-		CVI_BIN_LoadParamFromBin(CVI_BIN_ID_HEADER, buf);
-	}
-	ret = CVI_BIN_LoadParamFromBin(id, buf);
-	if (ret != CVI_SUCCESS) {
-		MEDIABUG_PRINTF("id[%d] Bin Version not match, use default parameters\n", id);
-	}
-
-ERROR_HANDLER:
-	if (fp != NULL) {
-		fclose(fp);
-	}
-	if (buf != NULL) {
-		free(buf);
-	}
-
-
-	return 0;
-}
+#ifndef CONFIG_PARTITION_SUPPORT_SD
+#define CONFIG_PARTITION_SUPPORT_SD 0
 #endif
 
-CVI_S32 getDevAttr(PARAM_VI_CFG_S *pstViCfg, VI_DEV ViDev, VI_DEV_ATTR_S *pstViDevAttr)
-{
-	if (pstViDevAttr == NULL) {
-		MEDIABUG_PRINTF("pstViDevAttr is NULL!!\n");
-		return CVI_FAILURE;
-	}
-	if (ViDev >= VI_MAX_DEV_NUM) {
-		MEDIABUG_PRINTF("need dev_num:%d less than total dev_num:%d\n", ViDev, VI_MAX_DEV_NUM);
-		return -1;
-	}
+#ifndef CONFIG_COMP_SDMMC
+#define CONFIG_COMP_SDMMC 0
+#endif
 
-	if (!pstViCfg->bPatgen) {
-		pstViDevAttr->snrFps			= gstSensorCfg.sns_cfg.f32FrameRate[ViDev];
-		pstViDevAttr->stSize.u32Width		= gstSensorCfg.sns_cfg.u32ImageWigth[ViDev];
-		pstViDevAttr->stSize.u32Height		= gstSensorCfg.sns_cfg.u32ImageHeight[ViDev];
-		pstViDevAttr->enIntfMode		= gstSensorCfg.sns_cfg.enInterFaceMode[ViDev];
-		pstViDevAttr->enInputDataType		= gstSensorCfg.sns_cfg.enFormatMode[ViDev];
-		pstViDevAttr->enDataSeq			= gstSensorCfg.sns_cfg.enYuvFormat[ViDev];
-		pstViDevAttr->stWDRAttr.enWDRMode	= gstSensorCfg.sns_cfg.enWDRMode[ViDev];
-		pstViDevAttr->enWorkMode		= gstSensorCfg.sns_cfg.enChnMode[ViDev];
-		pstViDevAttr->enBayerFormat		= gstSensorCfg.sns_cfg.enBayerFormat[ViDev];
-	} else {
-		pstViDevAttr->snrFps				= pstViCfg->pstDevInfo[ViDev].u32Fps; // Default value for patgen mode
-		pstViDevAttr->stSize.u32Width		= pstViCfg->pstDevInfo[ViDev].u32Width; // Default value for patgen mode
-		pstViDevAttr->stSize.u32Height		= pstViCfg->pstDevInfo[ViDev].u32Height; // Default value for patgen mode
-		pstViDevAttr->enIntfMode			= VI_MODE_MIPI; // Default value for patgen mode
-		pstViDevAttr->enInputDataType		= VI_DATA_TYPE_RGB; // Default value for
-		pstViDevAttr->stWDRAttr.enWDRMode	= WDR_MODE_NONE;
-		pstViDevAttr->enWorkMode			= VI_WORK_MODE_1Multiplex;
-	}
+#if defined(AOS_COMP_VFS) && AOS_COMP_VFS && defined(AOS_COMP_FATFS) && AOS_COMP_FATFS && \
+	CONFIG_PARTITION_SUPPORT_SD && CONFIG_COMP_SDMMC
+#define MEDIA_DUMP_SD_ENABLED 1
+#include "fatfs_vfs.h"
+#include "vfs.h"
+#else
+#define MEDIA_DUMP_SD_ENABLED 0
+#endif
+#endif
 
-	return CVI_SUCCESS;
-}
+#if CONFIG_APP_VENC_SUPPORT
+static PARAM_VENC_CFG_S *g_pstVencCfg = NULL;
 
-CVI_S32 getPipeAttr(PARAM_VI_CFG_S *pstViCfg, VI_DEV ViDev, VI_PIPE_ATTR_S *pstViPipeAttr)
-{
-	if (pstViPipeAttr == NULL) {
-		MEDIABUG_PRINTF("pstViPipeAttr is NULL!!\n");
-		return CVI_FAILURE;
-	}
-
-	if (ViDev >= VI_MAX_DEV_NUM) {
-		MEDIABUG_PRINTF("need dev_num:%d less than total dev_num:%d\n",	ViDev, VI_MAX_DEV_NUM);
-		return -1;
-	}
-
-	if (pstViCfg->bPatgen) {
-		pstViPipeAttr->u32MaxW = pstViCfg->pstPipeInfo[ViDev].u32Width; // Default value for patgen mode
-		pstViPipeAttr->u32MaxH = pstViCfg->pstPipeInfo[ViDev].u32Height; // Default value for patgen mode
-	} else {
-		pstViPipeAttr->u32MaxW = gstSensorCfg.sns_cfg.u32ImageWigth[ViDev];
-		pstViPipeAttr->u32MaxH = gstSensorCfg.sns_cfg.u32ImageHeight[ViDev];
-	}
-
-	pstViPipeAttr->enPixFmt						= PIXEL_FORMAT_RGB_BAYER_12BPP;
-	pstViPipeAttr->enBitWidth					= DATA_BITWIDTH_12;
-	pstViPipeAttr->stFrameRate.s32SrcFrameRate	= -1;
-	pstViPipeAttr->stFrameRate.s32DstFrameRate	= -1;
-	pstViPipeAttr->bNrEn						= CVI_TRUE;
-	pstViPipeAttr->bYuvBypassPath				= gstSensorCfg.sns_cfg.bBypassIsp[ViDev];
-	pstViPipeAttr->enCompressMode				= COMPRESS_MODE_TILE;
-
-	return CVI_SUCCESS;
-}
-
-CVI_S32 getChnAttr(PARAM_VI_CFG_S *pstViCfg, VI_DEV ViDev, VI_CHN_ATTR_S *pstViChnAttr)
-{
-	if (pstViChnAttr == NULL) {
-		MEDIABUG_PRINTF("pstViChnAttr is NULL!!\n");
-		return CVI_FAILURE;
-	}
-	if (ViDev >= VI_MAX_DEV_NUM) {
-		MEDIABUG_PRINTF("need dev_num:%d less than total dev_num:%d\n",	ViDev, VI_MAX_DEV_NUM);
-		return -1;
-	}
-
-	if (pstViCfg->bPatgen) {
-		pstViChnAttr->stSize.u32Width	= pstViCfg->pstChnInfo[ViDev].u32Width; // Default value for patgen mode
-		pstViChnAttr->stSize.u32Height	= pstViCfg->pstChnInfo[ViDev].u32Height; // Default value for patgen mode
-	} else {
-		pstViChnAttr->stSize.u32Width	= gstSensorCfg.sns_cfg.u32ImageWigth[ViDev];
-		pstViChnAttr->stSize.u32Height	= gstSensorCfg.sns_cfg.u32ImageHeight[ViDev];
-	}
-
-	pstViChnAttr->enDynamicRange	= DYNAMIC_RANGE_SDR8;
-	pstViChnAttr->enVideoFormat	= VIDEO_FORMAT_LINEAR;
-	pstViChnAttr->enCompressMode	= COMPRESS_MODE_TILE;
-	pstViChnAttr->u32Depth		= 1;
-	pstViChnAttr->u32BindVbPool	= -1;
-
-	return CVI_SUCCESS;
-}
-
-ISP_CMOS_SENSOR_IMAGE_MODE_S snsr_image_mode = {
-	.u16Width = 1280,
-	.u16Height = 720,
-	.f32Fps = 30,
-	.u8SnsMode = WDR_MODE_NONE,
+struct venc_stream_dump_ctx {
+	pthread_t thread;
+	VENC_CHN chn;
+	volatile int stop;
+	int started;
 };
 
-CVI_S32 getSnsMode(CVI_S32 dev_id, ISP_CMOS_SENSOR_IMAGE_MODE_S *snsr_mode)
-{
-	if (dev_id >= VI_MAX_DEV_NUM) {
-		MEDIABUG_PRINTF("dev_id:%d is over limit!!\n", dev_id);
-		return CVI_FAILURE;
-	}
+static struct venc_stream_dump_ctx g_vencStreamDump[VENC_MAX_CHN_NUM];
+static void _MEDIA_VIDEO_StartVencStreamDump(PARAM_VENC_CFG_S *cfg);
+static void _MEDIA_VIDEO_StopVencStreamDump(void);
+#endif
 
-	if (snsr_mode == NULL) {
-		MEDIABUG_PRINTF("snsr_mode is NULL!!\n");
-		return CVI_FAILURE;
-	}
+static int g_mediaVideoRunStatus = 0;
+static int _MEDIA_VIDEO_SysVbInit(void);
+static ISP_SENSOR_EXP_FUNC_S g_stSnsrSensorFunc[VI_MAX_DEV_NUM];
 
-	memcpy(snsr_mode, &snsr_image_mode, sizeof(ISP_CMOS_SENSOR_IMAGE_MODE_S));
-
-	snsr_mode->u16Height = gstSensorCfg.sns_cfg.u32ImageHeight[dev_id];
-	snsr_mode->u16Width = gstSensorCfg.sns_cfg.u32ImageWigth[dev_id];
-	snsr_mode->f32Fps = gstSensorCfg.sns_cfg.f32FrameRate[dev_id];
-	snsr_mode->u8SnsMode = gstSensorCfg.sns_cfg.enWDRMode[dev_id];
-
-	return CVI_SUCCESS;
-}
-
-static int start_isp(ISP_PUB_ATTR_S stPubAttr, ISP_FUNC_FROM_OUT_S stISP_FunctionFromOut, VI_PIPE ViPipe)
+static int start_isp(ISP_PUB_ATTR_S stPubAttr, VI_PIPE ViPipe)
 {
 	//Param init
 	CVI_S32 s32Ret;
+	ISP_STATISTICS_CFG_S stsCfg = {0};
+	CVI_ISP_GetStatisticsConfig(0, &stsCfg);
+	stsCfg.stAECfg.stCrop[0].bEnable = 0;
+	stsCfg.stAECfg.stCrop[0].u16X = stsCfg.stAECfg.stCrop[0].u16Y = 0;
+	stsCfg.stAECfg.stCrop[0].u16W = stPubAttr.stWndRect.u32Width;
+	stsCfg.stAECfg.stCrop[0].u16H = stPubAttr.stWndRect.u32Height;
+	memset(stsCfg.stAECfg.au8Weight, 1, AE_WEIGHT_ZONE_ROW * AE_WEIGHT_ZONE_COLUMN * sizeof(CVI_U8));
+	stsCfg.stWBCfg.u16ZoneRow = AWB_ZONE_ORIG_ROW;
+	stsCfg.stWBCfg.u16ZoneCol = AWB_ZONE_ORIG_COLUMN;
+	stsCfg.stWBCfg.stCrop.bEnable = 0;
+	stsCfg.stWBCfg.stCrop.u16X = stsCfg.stWBCfg.stCrop.u16Y = 0;
+	stsCfg.stWBCfg.stCrop.u16W = stPubAttr.stWndRect.u32Width;
+	stsCfg.stWBCfg.stCrop.u16H = stPubAttr.stWndRect.u32Height;
+	stsCfg.stWBCfg.u16BlackLevel = 0;
+	stsCfg.stWBCfg.u16WhiteLevel = 4095;
+	stsCfg.stFocusCfg.stConfig.bEnable = 1;
+	stsCfg.stFocusCfg.stConfig.u8HFltShift = 1;
+	stsCfg.stFocusCfg.stConfig.s8HVFltLpCoeff[0] = 1;
+	stsCfg.stFocusCfg.stConfig.s8HVFltLpCoeff[1] = 2;
+	stsCfg.stFocusCfg.stConfig.s8HVFltLpCoeff[2] = 3;
+	stsCfg.stFocusCfg.stConfig.s8HVFltLpCoeff[3] = 5;
+	stsCfg.stFocusCfg.stConfig.s8HVFltLpCoeff[4] = 10;
+	stsCfg.stFocusCfg.stConfig.stRawCfg.PreGammaEn = 0;
+	stsCfg.stFocusCfg.stConfig.stPreFltCfg.PreFltEn = 1;
+	stsCfg.stFocusCfg.stConfig.u16Hwnd = 17;
+	stsCfg.stFocusCfg.stConfig.u16Vwnd = 15;
+	stsCfg.stFocusCfg.stConfig.stCrop.bEnable = 0;
+	// AF offset and size has some limitation.
+	stsCfg.stFocusCfg.stConfig.stCrop.u16X = AF_XOFFSET_MIN;
+	stsCfg.stFocusCfg.stConfig.stCrop.u16Y = AF_YOFFSET_MIN;
+	stsCfg.stFocusCfg.stConfig.stCrop.u16W = stPubAttr.stWndRect.u32Width - AF_XOFFSET_MIN * 2;
+	stsCfg.stFocusCfg.stConfig.stCrop.u16H = stPubAttr.stWndRect.u32Height - AF_YOFFSET_MIN * 2;
+	//Horizontal HP0
+	stsCfg.stFocusCfg.stHParam_FIR0.s8HFltHpCoeff[0] = 0;
+	stsCfg.stFocusCfg.stHParam_FIR0.s8HFltHpCoeff[1] = 0;
+	stsCfg.stFocusCfg.stHParam_FIR0.s8HFltHpCoeff[2] = 13;
+	stsCfg.stFocusCfg.stHParam_FIR0.s8HFltHpCoeff[3] = 24;
+	stsCfg.stFocusCfg.stHParam_FIR0.s8HFltHpCoeff[4] = 0;
+	//Horizontal HP1
+	stsCfg.stFocusCfg.stHParam_FIR1.s8HFltHpCoeff[0] = 1;
+	stsCfg.stFocusCfg.stHParam_FIR1.s8HFltHpCoeff[1] = 2;
+	stsCfg.stFocusCfg.stHParam_FIR1.s8HFltHpCoeff[2] = 4;
+	stsCfg.stFocusCfg.stHParam_FIR1.s8HFltHpCoeff[3] = 8;
+	stsCfg.stFocusCfg.stHParam_FIR1.s8HFltHpCoeff[4] = 0;
+	//Vertical HP
+	stsCfg.stFocusCfg.stVParam_FIR.s8VFltHpCoeff[0] = 13;
+	stsCfg.stFocusCfg.stVParam_FIR.s8VFltHpCoeff[1] = 24;
+	stsCfg.stFocusCfg.stVParam_FIR.s8VFltHpCoeff[2] = 0;
+	stsCfg.unKey.bit1FEAeGloStat = stsCfg.unKey.bit1FEAeLocStat =
+	stsCfg.unKey.bit1AwbStat1 = stsCfg.unKey.bit1AwbStat2 = stsCfg.unKey.bit1FEAfStat = 1;
+	//LDG
+	stsCfg.stFocusCfg.stConfig.u8ThLow = 0;
+	stsCfg.stFocusCfg.stConfig.u8ThHigh = 255;
+	stsCfg.stFocusCfg.stConfig.u8GainLow = 30;
+	stsCfg.stFocusCfg.stConfig.u8GainHigh = 20;
+	stsCfg.stFocusCfg.stConfig.u8SlopLow = 8;
+	stsCfg.stFocusCfg.stConfig.u8SlopHigh = 15;
 	//Register callback & call API
 	ALG_LIB_S stAeLib, stAwbLib;
 	stAeLib.s32Id = stAwbLib.s32Id = ViPipe;
 	ISP_BIND_ATTR_S stBindAttr;
 	stBindAttr.stAeLib.s32Id = stBindAttr.stAwbLib.s32Id = ViPipe;
-	//TODO:need fix complie error
-	// CVI_ISP_Register(stISP_FunctionFromOut);
-	UNUSED(stISP_FunctionFromOut);
 
 	strncpy(stAeLib.acLibName, CVI_AE_LIB_NAME, ALG_LIB_NAME_SIZE_MAX);
 	strncpy(stAwbLib.acLibName, CVI_AWB_LIB_NAME, ALG_LIB_NAME_SIZE_MAX);
@@ -281,453 +203,837 @@ static int start_isp(ISP_PUB_ATTR_S stPubAttr, ISP_FUNC_FROM_OUT_S stISP_Functio
 		MEDIABUG_PRINTF("SetPubAttr failed with %#x!\n", s32Ret);
 		return s32Ret;
 	}
+	s32Ret = CVI_ISP_SetStatisticsConfig(ViPipe, &stsCfg);
+	if (s32Ret != CVI_SUCCESS) {
+		MEDIABUG_PRINTF("ISP Set Statistic failed with %#x!\n", s32Ret);
+		return s32Ret;
+	}
+
+#if(CONFIG_APP_ISP_BYPASS == 0)
+    CVI_ISP_SetBypassFrm(0, 0);
+#endif
+
 	s32Ret = CVI_ISP_Init(ViPipe);
 	if (s32Ret != CVI_SUCCESS) {
 		MEDIABUG_PRINTF("ISP Init failed with %#x!\n", s32Ret);
 		return s32Ret;
 	}
 
-	//Run ISP
+#if !CONFIG_MEDIA_DISABLE_ISP_ULOG_THREADS
+	/* cv190x AliOS ISP MW creates and detaches the ISP%d_RUN thread here. */
 	s32Ret = CVI_ISP_Run(ViPipe);
 	if (s32Ret != CVI_SUCCESS) {
 		MEDIABUG_PRINTF("ISP Run failed with %#x!\n", s32Ret);
 		return s32Ret;
+	} else {
+		MEDIABUG_PRINTF("ISP%d Run ok!\n", ViPipe);
 	}
-
-	//MEDIABUG_PRINTF("******start isp******\n");
-	return CVI_SUCCESS;
-}
-
-
-static int stop_isp(VI_PIPE ViPipe, CVI_U8 devNum)
-{
-	//Param init
-	CVI_S32 s32Ret;
-	ALG_LIB_S stAeLib, stAwbLib;
-
-	stAeLib.s32Id = stAwbLib.s32Id = ViPipe;
-	strncpy(stAeLib.acLibName, CVI_AE_LIB_NAME, ALG_LIB_NAME_SIZE_MAX);
-	strncpy(stAwbLib.acLibName, CVI_AWB_LIB_NAME, ALG_LIB_NAME_SIZE_MAX);
-	//Stop ISP
-	s32Ret = CVI_ISP_Exit(ViPipe);
-	if (s32Ret != CVI_SUCCESS) {
-		MEDIABUG_PRINTF("ISP Exit failed with %#x!\n", s32Ret);
-		return s32Ret;
-	}
-
-	ISP_SNS_OBJ_S *pSnsObj = NULL;
-
-	pSnsObj = gstSensorCfg.sns_cfg.pstSnsObj[devNum];
-	MEDIA_CHECK_RET(pSnsObj->pfnUnRegisterCallback(ViPipe, &stAeLib, &stAwbLib), "sensor_unregister_callback failed");
-
-	s32Ret = CVI_AE_UnRegister(ViPipe, &stAeLib);
-	if (s32Ret) {
-		MEDIABUG_PRINTF("AE Algo unRegister failed!, error: %d\n", s32Ret);
-		return s32Ret;
-	}
-	s32Ret = CVI_AWB_UnRegister(ViPipe, &stAwbLib);
-	if (s32Ret) {
-		MEDIABUG_PRINTF("AWB Algo unRegister failed!, error: %d\n", s32Ret);
-		return s32Ret;
-	}
-	MEDIABUG_PRINTF("******stop isp******\n");
+#endif
 
 	return CVI_SUCCESS;
 }
 
-static int _meida_sensor_init(PARAM_VI_CFG_S * pstViCfg, CVI_U8 devNum)
+static int stop_isp(VI_PIPE ViPipe)
 {
-	CVI_S32 s32Ret = CVI_SUCCESS;
-	SNS_COMBO_DEV_ATTR_S pstRxAttr;
-	SNS_INI_CFG_S *stSnsIniCfg = NULL;
-	int i;
+    //Param init
+    CVI_S32 s32Ret;
+    ALG_LIB_S stAeLib, stAwbLib;
+    stAeLib.s32Id = stAwbLib.s32Id = ViPipe;
+    strncpy(stAeLib.acLibName, CVI_AE_LIB_NAME, ALG_LIB_NAME_SIZE_MAX);
+    strncpy(stAwbLib.acLibName, CVI_AWB_LIB_NAME, ALG_LIB_NAME_SIZE_MAX);
+    //Stop ISP
+    s32Ret = CVI_ISP_Exit(ViPipe);
+    if (s32Ret != CVI_SUCCESS) {
+        MEDIABUG_PRINTF("ISP Exit failed with %#x!\n", s32Ret);
+        return s32Ret;
+    }
 
-	if (devNum > VI_MAX_DEV_NUM || devNum == 0) {
-		MEDIABUG_PRINTF("[ERROR] dev_num:%d dev_num need in (0, %d]\n", devNum, VI_MAX_DEV_NUM);
-		return CVI_FAILURE;
-	}
 
-	gstSensorCfg.sns_ini_cfg.devNum = pstViCfg->u32WorkSnsCnt;
-	for (i = 0; i < pstViCfg->u32WorkSnsCnt; i++) {
-		gstSensorCfg.sns_ini_cfg.enSnsType[i] = pstViCfg->pstSensorCfg[i].enSnsType;
-		gstSensorCfg.sns_ini_cfg.s32BusId[i] = pstViCfg->pstSensorCfg[i].s32BusId;
-		gstSensorCfg.sns_ini_cfg.s32SnsI2cAddr[i] = pstViCfg->pstSensorCfg[i].s32I2cAddr;
-		gstSensorCfg.sns_ini_cfg.MipiDev[i] = pstViCfg->pstSensorCfg[i].MipiDev;
-		for (int j = 0; j < MIPI_LANE_NUM + 1; j++)
-		{
-			gstSensorCfg.sns_ini_cfg.as16LaneId[i][j] = pstViCfg->pstSensorCfg[i].as16LaneId[j];
-			gstSensorCfg.sns_ini_cfg.as8PNSwap[i][j] = pstViCfg->pstSensorCfg[i].as8PNSwap[j];
-		}
-		for (int j = 0; j < TTL_PIN_FUNC_NUM; j++)
-		{
-			gstSensorCfg.sns_ini_cfg.as16FuncId[i][j] = pstViCfg->pstSensorCfg[i].as16FuncId[j];
-		}
-		gstSensorCfg.sns_ini_cfg.u8HwSync[i] = pstViCfg->pstSensorCfg[i].bHwSync;
-		gstSensorCfg.sns_ini_cfg.stMclkAttr[i].bMclkEn = pstViCfg->pstSensorCfg[i].bMclkEn;
-		gstSensorCfg.sns_ini_cfg.stMclkAttr[i].u8Mclk = pstViCfg->pstSensorCfg[i].u8Mclk;
-		gstSensorCfg.sns_ini_cfg.bHsettlen[i] = pstViCfg->pstSensorCfg[i].bHsettlen;
-		gstSensorCfg.sns_ini_cfg.u8Hsettle[i] = pstViCfg->pstSensorCfg[i].u8Hsettle;
-		gstSensorCfg.sns_ini_cfg.u8Orien[i] = pstViCfg->pstSensorCfg[i].u8Orien;
-	}
+    CVI_S32 snsr_type[VI_MAX_DEV_NUM];
+    ISP_SNS_OBJ_S* pSnsObj;
+    CVI_U8 dev_num;
+    MEDIA_CHECK_RET(getSnsType(snsr_type, &dev_num), "getSnsType fail");
+    pSnsObj = getSnsObj(snsr_type[ViPipe]);
+    MEDIA_CHECK_RET(pSnsObj->pfnUnRegisterCallback(ViPipe, &stAeLib, &stAwbLib),
+                    "sensor_unregister_callback failed");
 
-	/************************************************
-	 * Get ini, config; Set sensor driver mipi attr,
-	 * Get VI config
-	 ************************************************/
-	s32Ret = CVI_SNS_GetConfigInfo(&gstSensorCfg);
-	if (s32Ret == CVI_FAILURE) {
-		MEDIABUG_PRINTF("[ERROR] get sns cfg failed\n");
-	}
-	s32Ret = CVI_SNS_SetSnsDrvCfg(&gstSensorCfg);
-	if (s32Ret == CVI_FAILURE) {
-		MEDIABUG_PRINTF("[ERROR] set sns_drv failed\n");
-	}
+    s32Ret = CVI_AE_UnRegister(ViPipe, &stAeLib);
+    if (s32Ret) {
+        MEDIABUG_PRINTF("AE Algo unRegister failed!, error: %d\n", s32Ret);
+        return s32Ret;
+    }
+    s32Ret = CVI_AWB_UnRegister(ViPipe, &stAwbLib);
+    if (s32Ret) {
+        MEDIABUG_PRINTF("AWB Algo unRegister failed!, error: %d\n", s32Ret);
+        return s32Ret;
+    }
+    MEDIABUG_PRINTF("******stop isp******\n");
 
-	stSnsIniCfg = &gstSensorCfg.sns_ini_cfg;
-	// SNS_CFG_S *stSnsCfg = &gstSensorCfg.sns_cfg;
-
-	/************************************************
-	 * Set sns reset, probe; Set MIPI attr
-	 ************************************************/
-	for (i = 0; i < stSnsIniCfg->devNum; i++) {
-		s32Ret = CVI_MIPI_SetSensorReset(stSnsIniCfg->MipiDev[i], stSnsIniCfg->s32RstPort[i],
-						stSnsIniCfg->s32RstPin[i], stSnsIniCfg->s32RstPol[i], 1);
-		if (s32Ret != CVI_SUCCESS) {
-			MEDIABUG_PRINTF("[ERROR] sensor_%d reset failed!\n", i);
-			return s32Ret;
-		}
-	}
-
-	for (i = 0; i < stSnsIniCfg->devNum; i++) {
-		s32Ret = CVI_MIPI_SetMipiReset(stSnsIniCfg->MipiDev[i], 1);
-		if (s32Ret != CVI_SUCCESS) {
-			MEDIABUG_PRINTF("[ERROR] mipi dev_%d reset failed!\n", i);
-			return s32Ret;
-		}
-	}
-
-	for (i = 0; i < stSnsIniCfg->devNum; i++) {
-		if (CVI_SNS_GetSnsRxAttr(i, &pstRxAttr) != CVI_SUCCESS) {
-			MEDIABUG_PRINTF("[ERROR] get mipi dev_%d attr failed!\n", i);
-			return CVI_FAILURE;
-		}
-		if (pstRxAttr.input_mode == INPUT_MODE_MIPI) {
-			if (stSnsIniCfg->bHsettlen[i]) {
-				pstRxAttr.mipi_attr.dphy.enable = 1;
-				pstRxAttr.mipi_attr.dphy.hs_settle = stSnsIniCfg->u8Hsettle[i];
-			}
-		}
-		if (pstRxAttr.input_mode == INPUT_MODE_MIPI ||
-			pstRxAttr.input_mode == INPUT_MODE_SUBLVDS ||
-			pstRxAttr.input_mode == INPUT_MODE_HISPI) {
-			pstRxAttr.cif_mode = stSnsIniCfg->enSnsMode;
-		}
-		s32Ret = CVI_MIPI_SetMipiAttr(i, (CVI_VOID *)&pstRxAttr);
-		if (s32Ret != CVI_SUCCESS) {
-			MEDIABUG_PRINTF("[ERROR] set mipi dev_%d attr failed!\n", i);
-			return s32Ret;
-		}
-	}
-
-	for (i = 0; i < stSnsIniCfg->devNum; i++) {
-		s32Ret = CVI_MIPI_SetSensorClock(stSnsIniCfg->MipiDev[i], 1);
-		if (s32Ret != CVI_SUCCESS) {
-			MEDIABUG_PRINTF("[ERROR] sensor %d clock enable failed!\n", i);
-			return s32Ret;
-		}
-	}
-
-	for (i = 0; i < stSnsIniCfg->devNum; i++) {
-		s32Ret = CVI_MIPI_SetSensorReset(stSnsIniCfg->MipiDev[i], stSnsIniCfg->s32RstPort[i],
-							stSnsIniCfg->s32RstPin[i], stSnsIniCfg->s32RstPol[i], 0);
-		if (s32Ret != CVI_SUCCESS) {
-			MEDIABUG_PRINTF("[ERROR] sensor_%d unreset failed!\n", i);
-			return s32Ret;
-		}
-	}
-
-	for (i = 0; i < stSnsIniCfg->devNum; i++) {
-		if (CVI_SNS_SetSnsProbe(i) != CVI_SUCCESS) {
-			MEDIABUG_PRINTF("[ERROR] sensor_%d probe failed!\n", i);
-			return CVI_FAILURE;
-		}
-	}
-
-	/************************************************
-	 * Set sensor init
-	 ************************************************/
-	// for (i = 0; i < stSnsIniCfg->devNum; i++) {
-	// 	if (CVI_SNS_SetSnsInit(i) != CVI_SUCCESS) {
-	// 		MEDIABUG_PRINTF("[ERROR] sensor_%d init failed!\n", i);
-	// 		return CVI_FAILURE;
-	// 	}
-	// }
-
-	return s32Ret;
+    return CVI_SUCCESS;
 }
-#if 0
-static  int _media_sensor_deinit()
+
+
+static int _media_sensor_drv_init(PARAM_VI_CFG_S *pstViCtx)
 {
+    //Sensor
+    CVI_S32 snsr_type[VI_MAX_DEV_NUM];
+    ISP_SNS_OBJ_S *pSnsObj[VI_MAX_DEV_NUM] = {0};
+    ISP_CMOS_SENSOR_IMAGE_MODE_S stSnsrMode[VI_MAX_DEV_NUM];
+    CVI_U8 dev_num;
+    ISP_SNS_COMMBUS_U unSnsrBusInfo = {0};
+    RX_INIT_ATTR_S stRxInitAttr;
+    ISP_INIT_ATTR_S InitAttr = {0};
+    ALG_LIB_S stAeLib = {0};
+    ALG_LIB_S stAwbLib = {0};
+    CVI_S32 s32Ret;
+    if(pstViCtx == NULL) {
+        MEDIABUG_PRINTF("%s pstViCtx NULL err \n",__func__);
+        return CVI_FAILURE;
+    }
+    MEDIA_CHECK_RET(getSnsType(snsr_type, &dev_num), "getSnsType fail");
+    for (CVI_U8 i = 0; i < dev_num; i++) {
+        pSnsObj[i] = getSnsObj(snsr_type[i]);
+        MEDIA_CHECK_RET(getSnsMode(i, &stSnsrMode[i]), "stSnsrMode fail");
+    }
+    /* clock enable */
+    // vip_clk_en();
+    /************************************************
+     * start sensor
+     ************************************************/
+    InitAttr.enGainMode = SNS_GAIN_MODE_SHARE;
+
+    for (CVI_U8 i = 0; i < dev_num; ++i) {
+        if (!pSnsObj[i]) {
+            MEDIABUG_PRINTF("sns obj[%d] is null.\n", i);
+            return CVI_FAILURE;
+        }
+        pstViCtx->pstSensorCfg[i].pSnsObj = pSnsObj[i];
+
+        memset(&stRxInitAttr, 0, sizeof(stRxInitAttr));
+        stRxInitAttr.MipiDev = i;
+        stRxInitAttr.MipiMode = 0xff;
+        memcpy(stRxInitAttr.as16LaneId,
+               pstViCtx->pstSensorCfg[i].as16LaneId,
+               sizeof(stRxInitAttr.as16LaneId));
+        memcpy(stRxInitAttr.as8PNSwap,
+               pstViCtx->pstSensorCfg[i].as8PNSwap,
+               sizeof(stRxInitAttr.as8PNSwap));
+        stRxInitAttr.stMclkAttr.bMclkEn = CVI_TRUE;
+        stRxInitAttr.stMclkAttr.u8Mclk = pstViCtx->pstSensorCfg[i].u8MclkCam;
+
+        if (pSnsObj[i]->pfnPatchRxAttr) {
+            s32Ret = pSnsObj[i]->pfnPatchRxAttr(i, &stRxInitAttr);
+            if (s32Ret != CVI_SUCCESS) {
+                MEDIABUG_PRINTF("sensor patch rx attr failed!\n");
+                return CVI_FAILURE;
+            }
+        }
+
+        unSnsrBusInfo.s8I2cDev = pstViCtx->pstSensorCfg[i].s8I2cDev;
+        InitAttr.u16UseHwSync = pstViCtx->pstSensorCfg[i].bHwSync;
+        if(pstViCtx->pstSensorCfg[i].s32I2cAddr != -1) {
+            if(pSnsObj[i]->pfnPatchI2cAddr != NULL)
+                pSnsObj[i]->pfnPatchI2cAddr(i, pstViCtx->pstSensorCfg[i].s32I2cAddr);
+        }
+        pSnsObj[i]->pfnSetInit(i, &InitAttr);
+        pSnsObj[i]->pfnSetBusInfo(i, unSnsrBusInfo);
+
+        stAeLib.s32Id = stAwbLib.s32Id = i;
+        strncpy(stAeLib.acLibName, CVI_AE_LIB_NAME, sizeof(stAeLib.acLibName));
+        strncpy(stAwbLib.acLibName, CVI_AWB_LIB_NAME, sizeof(stAwbLib.acLibName));
+        pSnsObj[i]->pfnRegisterCallback(i, &stAeLib, &stAwbLib);
+        pSnsObj[i]->pfnExpSensorCb(&g_stSnsrSensorFunc[i]);
+
+        stSnsrMode[i].f32Fps = pstViCtx->pstSensorCfg[i].s32Framerate ?
+                               pstViCtx->pstSensorCfg[i].s32Framerate : 30;
+        stSnsrMode[i].u8LaneNum = 2;
+        s32Ret = g_stSnsrSensorFunc[i].pfn_cmos_set_image_mode(i, &stSnsrMode[i]);
+        if (s32Ret != CVI_SUCCESS) {
+            MEDIABUG_PRINTF("sensor set image mode failed!\n");
+            return CVI_FAILURE;
+        }
+        s32Ret = g_stSnsrSensorFunc[i].pfn_cmos_set_wdr_mode(i, stSnsrMode[i].u8SnsMode);
+        if (s32Ret != CVI_SUCCESS) {
+            MEDIABUG_PRINTF("sensor set wdr mode failed!\n");
+            return CVI_FAILURE;
+        }
+    }
+
+    return CVI_SUCCESS;
+}
+
+static int _media_sensor_mipi_init(PARAM_VI_CFG_S *pstViCtx, CVI_U8 devNum)
+{
+    SNS_COMBO_DEV_ATTR_S devAttr = {0};
+    VI_DEV ViDev;
+    ISP_SNS_OBJ_S *pSnsObj[VI_MAX_DEV_NUM] = {0};
+    RX_INIT_ATTR_S stRxInitAttr;
+    CVI_S32 s32Ret;
+
+    if (pstViCtx == NULL) {
+        MEDIABUG_PRINTF("%s pstViCtx NULL err \n", __func__);
+        return CVI_FAILURE;
+    }
+
+    for (CVI_U8 i = 0; i < devNum; ++i) {
+        pSnsObj[i] = pstViCtx->pstSensorCfg[i].pSnsObj;
+        if (!pSnsObj[i]) {
+            MEDIABUG_PRINTF("sns obj[%d] is null.\n", i);
+            return CVI_FAILURE;
+        }
+
+        ViDev = pstViCtx->pstDevInfo[i].u8AttachDev > 0 ?
+                VI_MAX_PHY_DEV_NUM + pstViCtx->pstDevInfo[i].u8AttachDev - 1 : i;
+
+        memset(&stRxInitAttr, 0, sizeof(stRxInitAttr));
+        stRxInitAttr.MipiDev = i;
+        stRxInitAttr.MipiMode = 0xff;
+        memcpy(stRxInitAttr.as16LaneId,
+               pstViCtx->pstSensorCfg[i].as16LaneId,
+               sizeof(stRxInitAttr.as16LaneId));
+        memcpy(stRxInitAttr.as8PNSwap,
+               pstViCtx->pstSensorCfg[i].as8PNSwap,
+               sizeof(stRxInitAttr.as8PNSwap));
+        stRxInitAttr.stMclkAttr.bMclkEn = CVI_TRUE;
+        stRxInitAttr.stMclkAttr.u8Mclk = pstViCtx->pstSensorCfg[i].u8MclkCam;
+
+        if(pstViCtx->pstSensorCfg[i].u8DisableRst != CVI_TRUE) {
+        #if (!CONFIG_SENSOR_QUICK_STARTUP)
+            CVI_MIPI_SetSensorReset(i,
+                    pstViCtx->pstSensorCfg[i].u32Rst_port_idx,
+                    pstViCtx->pstSensorCfg[i].u32Rst_pin,
+                    pstViCtx->pstSensorCfg[i].u32Rst_pol, 1);
+        #endif
+        }
+
+        /*virtual dev do not config cif again*/
+        if (ViDev >= VI_MAX_PHY_DEV_NUM) {
+            continue;
+        }
+
+        CVI_MIPI_SetMipiReset(i, 1);
+        s32Ret = pSnsObj[i]->pfnGetRxAttr(i, &devAttr);
+        if (s32Ret != CVI_SUCCESS) {
+            MEDIABUG_PRINTF("sensor get rx attr failed!\n");
+            return CVI_FAILURE;
+        }
+        if (devAttr.input_mode == INPUT_MODE_MIPI) {
+            devAttr.mipi_attr.dphy.enable = stRxInitAttr.hsettlen;
+            devAttr.mipi_attr.dphy.hs_settle = stRxInitAttr.hsettle;
+        }
+        if (devAttr.input_mode == INPUT_MODE_MIPI ||
+            devAttr.input_mode == INPUT_MODE_SUBLVDS ||
+            devAttr.input_mode == INPUT_MODE_HISPI) {
+            devAttr.cif_mode = stRxInitAttr.MipiMode;
+        }
+        if(pstViCtx->pstSensorCfg[i].bSetDevAttr != 0) {
+            devAttr.devno = i;
+            devAttr.mac_clk = pstViCtx->pstSensorCfg[i].s16MacClk;
+            devAttr.mclk.cam = pstViCtx->pstSensorCfg[i].u8MclkCam;
+            devAttr.mclk.freq = pstViCtx->pstSensorCfg[i].u8MclkFreq;
+        }
+        s32Ret = CVI_MIPI_SetMipiAttr(i, &devAttr);
+        if (s32Ret != CVI_SUCCESS) {
+            MEDIABUG_PRINTF("set mipi attr failed!\n");
+            return CVI_FAILURE;
+        }
+    }
+    for (CVI_U8 i = 0; i < devNum; ++i) {
+        ViDev = pstViCtx->pstDevInfo[i].u8AttachDev > 0 ?
+                VI_MAX_PHY_DEV_NUM + pstViCtx->pstDevInfo[i].u8AttachDev - 1 : i;
+            if(pstViCtx->pstSensorCfg[i].u8DisableRst != CVI_TRUE) {
+                if (ViDev < VI_MAX_PHY_DEV_NUM) {
+                    pSnsObj[i]->pfnGetRxAttr(i, &devAttr);
+                    CVI_MIPI_SetSensorClock(i, 1);
+                    usleep(200 * 1000);
+                }
+            #if (!CONFIG_SENSOR_QUICK_STARTUP)
+                CVI_MIPI_SetSensorReset(i,
+                        pstViCtx->pstSensorCfg[i].u32Rst_port_idx,
+                        pstViCtx->pstSensorCfg[i].u32Rst_pin,
+                        pstViCtx->pstSensorCfg[i].u32Rst_pol, 0);
+                usleep(200 * 1000);
+            #endif
+        }
+
+        if (pSnsObj[i]->pfnSnsProbe
+            ) {
+            s32Ret = pSnsObj[i]->pfnSnsProbe(ViDev);
+            if (s32Ret) {
+                MEDIABUG_PRINTF("sensor probe failed!\n");
+                return CVI_FAILURE;
+            }
+        }
+    }
+    return CVI_SUCCESS;
+}
+
+//设置开机快速收敛参数 5 个节点，Luma 和Bv 一一对应
+static int setFastConvergeAttr(VI_PIPE ViPipe, CVI_BOOL en)
+{
+    if (ViPipe == 0) {
+        CVI_S16 firstFrLuma[5] = {357, 368, 417, 499, 557};
+        CVI_S16 targetBv[5] = {373, 382, 423, 450, 500};
+        ISP_AE_BOOT_FAST_CONVERGE_S stConvergeAttr;
+
+        stConvergeAttr.bEnable = en;
+        stConvergeAttr.availableNode = 5;
+        memcpy(stConvergeAttr.firstFrLuma, firstFrLuma,sizeof(firstFrLuma));
+        memcpy(stConvergeAttr.targetBv, targetBv, sizeof(targetBv));
+        CVI_ISP_SetFastConvergeAttr(ViPipe, &stConvergeAttr);
+    } else {
+        CVI_S16 firstFrLuma[5] = {356, 433, 480, 499, 751};
+        CVI_S16 targetBv[5] = {270, 305, 344, 360, 433};
+        ISP_AE_BOOT_FAST_CONVERGE_S stConvergeAttr;
+
+        stConvergeAttr.bEnable = en;
+        stConvergeAttr.availableNode = 5;
+        memcpy(stConvergeAttr.firstFrLuma, firstFrLuma,sizeof(firstFrLuma));
+        memcpy(stConvergeAttr.targetBv, targetBv, sizeof(targetBv));
+        CVI_ISP_SetFastConvergeAttr(ViPipe, &stConvergeAttr);
+    }
+    return CVI_SUCCESS;
+}
+
+
+#if CONFIG_APP_DUMP_FRAME
+static void getFmtName(PIXEL_FORMAT_E enPixFmt, CVI_CHAR *szName, CVI_U32 u32Size)
+{
+	switch (enPixFmt) {
+	case PIXEL_FORMAT_RGB_BAYER_8BPP:
+		snprintf(szName, u32Size, "bayer8");
+		break;
+	case PIXEL_FORMAT_RGB_BAYER_10BPP:
+		snprintf(szName, u32Size, "bayer10");
+		break;
+	case PIXEL_FORMAT_RGB_BAYER_12BPP:
+		snprintf(szName, u32Size, "bayer12");
+		break;
+	case PIXEL_FORMAT_RGB_BAYER_14BPP:
+		snprintf(szName, u32Size, "bayer14");
+		break;
+	case PIXEL_FORMAT_RGB_BAYER_16BPP:
+		snprintf(szName, u32Size, "bayer16");
+		break;
+	case PIXEL_FORMAT_RGB_888:
+		snprintf(szName, u32Size, "rgb");
+		break;
+	case PIXEL_FORMAT_BGR_888:
+		snprintf(szName, u32Size, "bgr");
+		break;
+	case PIXEL_FORMAT_RGB_888_PLANAR:
+		snprintf(szName, u32Size, "rgbm");
+		break;
+	case PIXEL_FORMAT_BGR_888_PLANAR:
+		snprintf(szName, u32Size, "bgrm");
+		break;
+	case PIXEL_FORMAT_YUV_PLANAR_422:
+		snprintf(szName, u32Size, "p422");
+		break;
+	case PIXEL_FORMAT_YUV_PLANAR_420:
+		snprintf(szName, u32Size, "p420");
+		break;
+	case PIXEL_FORMAT_YUV_PLANAR_444:
+		snprintf(szName, u32Size, "p444");
+		break;
+	case PIXEL_FORMAT_YUV_400:
+		snprintf(szName, u32Size, "y");
+		break;
+	case PIXEL_FORMAT_HSV_888:
+		snprintf(szName, u32Size, "hsv");
+		break;
+	case PIXEL_FORMAT_HSV_888_PLANAR:
+		snprintf(szName, u32Size, "hsvm");
+		break;
+	case PIXEL_FORMAT_NV12:
+		snprintf(szName, u32Size, "nv12");
+		break;
+	case PIXEL_FORMAT_NV21:
+		snprintf(szName, u32Size, "nv21");
+		break;
+	case PIXEL_FORMAT_NV16:
+		snprintf(szName, u32Size, "nv16");
+		break;
+	case PIXEL_FORMAT_NV61:
+		snprintf(szName, u32Size, "nv61");
+		break;
+	case PIXEL_FORMAT_YUYV:
+		snprintf(szName, u32Size, "yuyv");
+		break;
+	case PIXEL_FORMAT_UYVY:
+		snprintf(szName, u32Size, "uyvy");
+		break;
+	case PIXEL_FORMAT_YVYU:
+		snprintf(szName, u32Size, "yvyu");
+		break;
+	case PIXEL_FORMAT_VYUY:
+		snprintf(szName, u32Size, "vyuy");
+		break;
+	default:
+		snprintf(szName, u32Size, "unknown");
+		break;
+	}
+}
+
+static void getBayerName(BAYER_FORMAT_E enBayerFmt, CVI_CHAR *szName, CVI_U32 u32Size)
+{
+	switch (enBayerFmt) {
+	case BAYER_FORMAT_BG:
+		snprintf(szName, u32Size, "bg");
+		break;
+	case BAYER_FORMAT_GB:
+		snprintf(szName, u32Size, "gb");
+		break;
+	case BAYER_FORMAT_GR:
+		snprintf(szName, u32Size, "gr");
+		break;
+	case BAYER_FORMAT_RG:
+		snprintf(szName, u32Size, "rg");
+		break;
+	default:
+		snprintf(szName, u32Size, "unknown");
+		break;
+	}
+}
+
+static CVI_S32 _getFrame(MMF_CHN_S *pstChn, VIDEO_FRAME_INFO_S *pstFrameInfo, CVI_S32 s32MilliSec)
+{
+    if (pstChn->enModId == CVI_ID_VI) {
+        return CVI_VI_GetChnFrame(pstChn->s32DevId, pstChn->s32ChnId, pstFrameInfo, s32MilliSec);
+    }
+    else {
+        return CVI_VPSS_GetChnFrame(pstChn->s32DevId, pstChn->s32ChnId, pstFrameInfo, s32MilliSec);
+    }
+}
+
+static CVI_S32 _releaseFrame(MMF_CHN_S *pstChn, VIDEO_FRAME_INFO_S *pstFrameInfo)
+{
+    if (pstChn->enModId == CVI_ID_VI) {
+        return CVI_VI_ReleaseChnFrame(pstChn->s32DevId, pstChn->s32ChnId, pstFrameInfo);
+    }
+    else {
+        return CVI_VPSS_ReleaseChnFrame(pstChn->s32DevId, pstChn->s32ChnId, pstFrameInfo);
+    }
+}
+
+static CVI_U32 getPlaneSize(const VIDEO_FRAME_S *pstFrame, CVI_S32 s32Plane)
+{
+	CVI_U64 u64Size;
+
+	if ((pstFrame->enCompressMode != COMPRESS_MODE_NONE) && (pstFrame->u32Length[s32Plane] != 0))
+		return pstFrame->u32Length[s32Plane];
+
+	u64Size = (CVI_U64)pstFrame->u32Stride[s32Plane] * pstFrame->u32Height;
+	if ((s32Plane > 0) &&
+	    ((pstFrame->enPixelFormat == PIXEL_FORMAT_YUV_PLANAR_420) ||
+	     (pstFrame->enPixelFormat == PIXEL_FORMAT_NV12) ||
+	     (pstFrame->enPixelFormat == PIXEL_FORMAT_NV21)))
+		u64Size >>= 1;
+
+	if (u64Size > 0xFFFFFFFFULL)
+		return 0xFFFFFFFFU;
+	return (CVI_U32)u64Size;
+}
+
+#if MEDIA_DUMP_SD_ENABLED
+static CVI_S32 writeAll(int fd, const CVI_U8 *pu8Buf, CVI_U32 u32Size)
+{
+	CVI_U32 u32Offset = 0;
+
+	while (u32Offset < u32Size) {
+		ssize_t s32Written = aos_write(fd, pu8Buf + u32Offset, u32Size - u32Offset);
+		if (s32Written <= 0)
+			return CVI_FAILURE;
+		u32Offset += (CVI_U32)s32Written;
+	}
+
 	return CVI_SUCCESS;
 }
 #endif
 
-//设置开机快速收敛参数 5 个节点，Luma 和Bv 一一对应
-static int setFastConvergeAttr(VI_PIPE ViPipe, ISP_AE_BOOT_FAST_CONVERGE_S stConvergeAttr)
+static CVI_S32 dumpVideoFrame(const char *pszPrefix, CVI_S32 s32DevId, CVI_S32 s32ChnId,
+			      VIDEO_FRAME_INFO_S *pstFrameInfo, CVI_U32 u32Seq, const char *pszExt)
 {
-	CVI_ISP_SetFastConvergeAttr(ViPipe, &stConvergeAttr);
-	return CVI_SUCCESS;
+	CVI_CHAR szFrameName[192];
+	CVI_CHAR szPixFmt[10];
+	CVI_S32 s32Ret = CVI_SUCCESS;
+	CVI_S32 i;
+#if MEDIA_DUMP_SD_ENABLED
+	int fd;
+	int s32NameLen;
+	const char *pszTarget;
+#else
+	const char *pszTarget = "sd disabled";
+#endif
+
+	szFrameName[0] = '\0';
+	getFmtName(pstFrameInfo->stVFrame.enPixelFormat, szPixFmt, sizeof(szPixFmt));
+
+#if MEDIA_DUMP_SD_ENABLED
+	s32NameLen = snprintf(szFrameName, sizeof(szFrameName),
+			      SD_FATFS_MOUNTPOINT"/%s_%d_%d_%ux%u_%s_%u.%s",
+			      pszPrefix, s32DevId, s32ChnId,
+			      pstFrameInfo->stVFrame.u32Width, pstFrameInfo->stVFrame.u32Height,
+			      szPixFmt, u32Seq, pszExt);
+	if ((s32NameLen < 0) || ((CVI_U32)s32NameLen >= sizeof(szFrameName))) {
+		printf("dump file name is too long\n");
+		return CVI_FAILURE;
+	}
+
+	fd = aos_open(szFrameName, O_CREAT | O_RDWR | O_TRUNC);
+	if (fd < 0) {
+		printf("open %s failed\n", szFrameName);
+		return CVI_FAILURE;
+	}
+	pszTarget = szFrameName;
+#endif
+
+	printf("dump frame: %s, %ux%u, fmt %s, compress %d, seq %u\n",
+	       pszTarget,
+	       pstFrameInfo->stVFrame.u32Width, pstFrameInfo->stVFrame.u32Height,
+	       szPixFmt, pstFrameInfo->stVFrame.enCompressMode, u32Seq);
+
+	for (i = 0; i < 3; ++i) {
+		CVI_U32 u32PlaneSize = getPlaneSize(&pstFrameInfo->stVFrame, i);
+		CVI_U8 *pu8VirAddr = pstFrameInfo->stVFrame.pu8VirAddr[i];
+		void *pvMapped = NULL;
+
+		if (u32PlaneSize == 0)
+			continue;
+		if ((pu8VirAddr == NULL) && (pstFrameInfo->stVFrame.u64PhyAddr[i] != 0)) {
+			pvMapped = CVI_SYS_Mmap(pstFrameInfo->stVFrame.u64PhyAddr[i], u32PlaneSize);
+			pu8VirAddr = (CVI_U8 *)pvMapped;
+		}
+		if (pu8VirAddr == NULL) {
+			printf("plane %d has no valid address\n", i);
+			s32Ret = CVI_FAILURE;
+			break;
+		}
+
+		printf("plane %d: phy 0x%llx, vir %p, stride %u, size %u\n", i,
+		       (unsigned long long)pstFrameInfo->stVFrame.u64PhyAddr[i], pu8VirAddr,
+		       pstFrameInfo->stVFrame.u32Stride[i], u32PlaneSize);
+
+#if MEDIA_DUMP_SD_ENABLED
+		s32Ret = writeAll(fd, pu8VirAddr, u32PlaneSize);
+		if (s32Ret != CVI_SUCCESS) {
+			printf("write plane %d failed\n", i);
+			CVI_SYS_Munmap(pvMapped, u32PlaneSize);
+			break;
+		}
+#endif
+		if (pvMapped != NULL)
+			CVI_SYS_Munmap(pvMapped, u32PlaneSize);
+	}
+
+#if MEDIA_DUMP_SD_ENABLED
+	if (s32Ret == CVI_SUCCESS)
+		aos_sync(fd);
+	aos_close(fd);
+#endif
+
+	return s32Ret;
 }
+
+static void dumpFrame(MMF_CHN_S *pstChn, CVI_U32 u32FrameCnt)
+{
+	const CVI_S32 s32MilliSec = 1000;
+	VIDEO_FRAME_INFO_S stFrameInfo;
+	CVI_U32 u32Seq;
+
+	for (u32Seq = 0; u32Seq < u32FrameCnt; ++u32Seq) {
+		if (_getFrame(pstChn, &stFrameInfo, s32MilliSec) != CVI_SUCCESS) {
+			printf("Get frame fail\n");
+			continue;
+		}
+
+		printf("dump frame %u done, cur_ms %u\n", u32Seq, csi_tick_get_ms());
+		if (dumpVideoFrame("media_dump", pstChn->s32DevId, pstChn->s32ChnId,
+				   &stFrameInfo, u32Seq, "yuv") != CVI_SUCCESS)
+			printf("dump frame %u failed\n", u32Seq);
+
+		if (_releaseFrame(pstChn, &stFrameInfo) != CVI_SUCCESS)
+			printf("_releaseFrame fail\n");
+	}
+}
+#endif
+
+#if CONFIG_SENSOR_DUAL_SWITCH
+CVI_S32 dual_sns_sync_task_callback(VI_SYNC_TASK_DATA_S *data)
+{
+    if (data->sync_event != VI_SYNC_EVENT_FE_DONE) {
+        return 0;
+    }
+
+    ISP_SNS_OBJ_S *pSnsObj = NULL;
+    ISP_SNS_OBJ_S *pSnsObj2 = NULL;
+    PARAM_VI_CFG_S * pstViCfg = PARAM_getViCtx();
+
+    for (CVI_U32 i = 0; i < pstViCfg->u32WorkSnsCnt; i++) {
+        if (pstViCfg->pstSensorCfg[i].bDualSwitch) {
+            if (!pSnsObj) {
+                pSnsObj = pstViCfg->pstSensorCfg[i].pSnsObj;
+            }
+            else if (!pSnsObj2) {
+                pSnsObj2 = pstViCfg->pstSensorCfg[i].pSnsObj;
+            }
+        }
+    }
+
+    if (!pSnsObj || !pSnsObj2) {
+        aos_debug_printf("pSnsObj is NULL %p, %p\n", pSnsObj, pSnsObj2);
+        return 0;
+    }
+
+    if (data->ViPipe == data->value)
+        return 0;
+
+    if (data->value == 0) {
+        pSnsObj2->pfnStandby(2);
+        pSnsObj->pfnRestart(0);
+    } else {
+        pSnsObj->pfnStandby(0);
+        pSnsObj2->pfnRestart(2);
+    }
+    return 0;
+}
+#endif
+
 
 static int _MEDIA_VIDEO_ViInit()
 {
-	PARAM_VI_CFG_S * pstViCfg = PARAM_getViCtx();
-
-	if (pstViCfg == NULL) {
-		MEDIABUG_PRINTF("pstViCfg is NULL!!\n");
-		return -1;
-	}
-
-	return MEDIA_VIDEO_ViInit(pstViCfg);
-}
-
-void *sensor_init_thread(void *args)
-{
-	PARAM_VI_CFG_S * pstViCfg = (PARAM_VI_CFG_S *)args;
-
-	for (int i = 0; i < pstViCfg->u32WorkSnsCnt; i++) {
-		if (CVI_SNS_SetSnsInit(i) != CVI_SUCCESS) {
-			MEDIABUG_PRINTF(" sensor_%d init failed!\n", i);
-			return NULL;
-		}
-	}
-
-	return NULL;
-}
-
-int _sensor_init(PARAM_VI_CFG_S * pstViCfg)
-{
-	pthread_t thread;
-	pthread_attr_t attr;
-	struct sched_param param;
-
-
-    param.sched_priority = 50;
-    pthread_attr_init(&attr);
-    pthread_attr_setschedpolicy(&attr, SCHED_RR);
-    pthread_attr_setschedparam(&attr, &param);
-    pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
-
-	if (pthread_create(&thread, &attr, sensor_init_thread, pstViCfg)) {
-		MEDIABUG_PRINTF("pthread_create failed!\n");
-		return CVI_FAILURE;
-	}
-	pthread_detach(thread);
-	return 0;
+    PARAM_VI_CFG_S * pstViCfg = PARAM_getViCtx();
+    return MEDIA_VIDEO_ViInit(pstViCfg);
 }
 
 int MEDIA_VIDEO_ViInit(PARAM_VI_CFG_S * pstViCfg)
 {
-	CVI_S32 i = 0, j = 0;
-	CVI_U8 devNum = 0;
-	VI_DEV ViDev = 0;
-	VI_CHN ViChn = 0;
-	CVI_U8 ViPipe = 0;
-	CVI_S32 s32PipeCnt = 0;
-	VI_DEV_ATTR_S stViDevAttr[VI_MAX_DEV_NUM];
-	VI_PIPE_ATTR_S stPipeAttr;
-	VI_CHN_ATTR_S stChnAttr = {0};
-	// ISP_CMOS_SENSOR_IMAGE_MODE_S stSnsrMode[VI_MAX_DEV_NUM];
-	ISP_SNS_OBJ_S *pSnsObj[VI_MAX_DEV_NUM];
-	ISP_FUNC_FROM_OUT_S stISP_FunctionFromOut = {0};
-	PARAM_SYS_CFG_S * pstSysCtx = PARAM_getSysCtx();
-	VI_DEV_BIND_PIPE_S stViDevBindAttr;
+    CVI_U8 devNum = 0;
+    VI_DEV ViDev = 0;
+    VI_CHN ViChn = 0;
+    VI_DEV_ATTR_S stViDevAttr[VI_MAX_DEV_NUM];
+    ISP_CMOS_SENSOR_IMAGE_MODE_S stSnsrMode[VI_MAX_DEV_NUM] = {0};
+    ISP_SNS_OBJ_S *pSnsObj[VI_MAX_DEV_NUM];
+    VI_DEV_BIND_PIPE_S stViDevBindAttr;
 
-	if ((pstViCfg == NULL) || (pstSysCtx == NULL)) {
-		MEDIABUG_PRINTF("pstViCfg/pstSysCtx null err\n");
-		return -1;
-	}
+    if(pstViCfg == NULL) {
+        MEDIABUG_PRINTF("%s pstViCfg null err\n",__func__);
+        return -1;
+    }
+    if(pstViCfg->u32WorkSnsCnt == 0) {
+        return CVI_SUCCESS;
+    }
+    printf("[MEDIA_BOOT] VI init begin sensors=%u\n", pstViCfg->u32WorkSnsCnt);
+    devNum = pstViCfg->u32WorkSnsCnt;
+    for (CVI_U8 i = 0; i < devNum; i++) {
+        MEDIA_CHECK_RET(getSnsMode(i, &stSnsrMode[i]), "stSnsrMode fail");
+    }
 
-	devNum = pstViCfg->u32WorkSnsCnt;
+    MEDIA_CHECK_RET(_media_sensor_mipi_init(pstViCfg, devNum),
+                    "sensor mipi init failed");
+    printf("[MEDIA_BOOT] MIPI init done\n");
 
-	if (!pstViCfg->bPatgen) {
-		MEDIA_CHECK_RET(_meida_sensor_init(pstViCfg, devNum),"_meida_sensor_init fail");
-		_sensor_init(pstViCfg);
-	}
+    for (CVI_U8 i = 0; i < devNum; i++) {
+        pSnsObj[i] = pstViCfg->pstSensorCfg[i].pSnsObj;
+        if (!pSnsObj[i]) {
+            MEDIABUG_PRINTF("sns obj[%d] is null after sensor init.\n", i);
+            return CVI_FAILURE;
+        }
+    }
 
-	for (i = 0; i < devNum; i++) {
-		ViDev = i;
+    CVI_VI_SetDevNum(devNum);
 
-		stViDevBindAttr.MipiDev = pstViCfg->pstSensorCfg[i].MipiDev;
-		for (j = 0; j < VI_MAX_PIPE_NUM; j++) {
-			if (pstViCfg->pstPipeInfo[i].pipe[j] >= 0 && pstViCfg->pstPipeInfo[i].pipe[j] < VI_MAX_PIPE_NUM) {
-				stViDevBindAttr.PipeId[j]	= pstViCfg->pstPipeInfo[i].pipe[j];
-				s32PipeCnt++;
-				stViDevBindAttr.u32Num		= s32PipeCnt;
-			}
-		}
-		MEDIA_CHECK_RET(CVI_VI_SetDevBindAttr(ViDev, &stViDevBindAttr), "CVI_VI_SetDevBindAttr fail");
-		// todo: add mipi_switch config if neend
+    for (int i = 0; i < devNum; i++) {
+        ViDev = i;
 
-		// todo: add dma buf reserve if neend
+        ViDev = pstViCfg->pstDevInfo[i].u8AttachDev > 0 ?
+                VI_MAX_PHY_DEV_NUM + pstViCfg->pstDevInfo[i].u8AttachDev - 1 : i;
 
-		MEDIA_CHECK_RET(getDevAttr(pstViCfg, ViDev, &stViDevAttr[i]), "getDevAttr fail");
-		MEDIA_CHECK_RET(CVI_VI_SetDevAttr(ViDev, &stViDevAttr[i]), "CVI_VI_SetDevAttr fail");
+        MEDIA_CHECK_RET(getDevAttr(i, &stViDevAttr[ViDev]), "getDevAttr fail");
+        memset(&stViDevBindAttr, 0, sizeof(stViDevBindAttr));
+        stViDevBindAttr.MipiDev = i;
+        stViDevBindAttr.PipeId[0] = i;
+        stViDevBindAttr.u32Num = 1;
+        printf("[MEDIA_BOOT] VI_SetDevBindAttr dev=%d begin\n", ViDev);
+        MEDIA_CHECK_RET(CVI_VI_SetDevBindAttr(ViDev, &stViDevBindAttr),
+                        "CVI_VI_SetDevBindAttr fail");
+        printf("[MEDIA_BOOT] VI_SetDevBindAttr dev=%d done\n", ViDev);
 
-		if (pstViCfg->bPatgen) {
-				MEDIA_CHECK_RET(CVI_VI_EnablePatgen(ViDev), "CVI_VI_EnablePatgen fail");
-		}
+        stViDevAttr[ViDev].stSynCfg.stTimingBlank.u32VsyncVact =
+                stViDevAttr[ViDev].stSize.u32Height;
+        stViDevAttr[ViDev].stSynCfg.stTimingBlank.u32HsyncAct =
+                stViDevAttr[ViDev].stSize.u32Width;
+        stViDevAttr[ViDev].enYuvSceneMode = VI_ISP_YUV_SCENE_ISP;
+        stViDevAttr[ViDev].stWDRAttr.enWDRMode = stSnsrMode[i].u8SnsMode;
+        printf("[MEDIA_BOOT] VI_SetDevAttr dev=%d begin\n", ViDev);
+        MEDIA_CHECK_RET(CVI_VI_SetDevAttr(ViDev, &stViDevAttr[ViDev]), "CVI_VI_SetDevAttr fail");
+        printf("[MEDIA_BOOT] VI_SetDevAttr dev=%d done\n", ViDev);
+        printf("[MEDIA_BOOT] VI_EnableDev dev=%d begin\n", ViDev);
+        MEDIA_CHECK_RET(CVI_VI_EnableDev(ViDev), "CVI_VI_EnableDev fail");
+        printf("[MEDIA_BOOT] VI_EnableDev dev=%d done\n", ViDev);
+    }
 
-		MEDIA_CHECK_RET(CVI_VI_EnableDev(ViDev), "CVI_VI_EnableDev fail");
-	}
+    VI_PIPE_ATTR_S stPipeAttr;
 
-	for (i = 0; i < devNum; i++) {
-		for (j = 0; j < VI_MAX_PIPE_NUM; j++) {
-			ViPipe = pstViCfg->pstPipeInfo[i].pipe[j];
-			if (ViPipe >= 0 && ViPipe < VI_MAX_PIPE_NUM) {
-				MEDIA_CHECK_RET(getPipeAttr(pstViCfg, i, &stPipeAttr), "getPipeAttr fail");
-				stPipeAttr.enCompressMode = pstViCfg->pstChnInfo[i].enCompressMode;
-				stPipeAttr.bYuvBypassPath = pstViCfg->pstChnInfo[i].bYuvBypassPath;
+    for (int i = 0; i < devNum; i++) {
+        ViDev = pstViCfg->pstDevInfo[i].u8AttachDev > 0 ?
+                VI_MAX_PHY_DEV_NUM + pstViCfg->pstDevInfo[i].u8AttachDev - 1 : i;
+        MEDIA_CHECK_RET(getPipeAttr(i, &stPipeAttr), "getPipeAttr fail");
+        stPipeAttr.enCompressMode = COMPRESS_MODE_NONE;
+        stPipeAttr.bNrEn = CVI_TRUE;
+        stPipeAttr.bYuvBypassPath = CVI_FALSE;
+        printf("[MEDIA_BOOT] VI_CreatePipe pipe=%d begin\n", i);
+        MEDIA_CHECK_RET(CVI_VI_CreatePipe(i, &stPipeAttr), "CVI_VI_CreatePipe fail");
+        printf("[MEDIA_BOOT] VI_CreatePipe pipe=%d done\n", i);
+        printf("[MEDIA_BOOT] VI_StartPipe pipe=%d begin\n", i);
+        MEDIA_CHECK_RET(CVI_VI_StartPipe(i), "CVI_VI_StartPipe fail");
+        printf("[MEDIA_BOOT] VI_StartPipe pipe=%d done\n", i);
+        if (pstViCfg->bFastConverge == CVI_TRUE)
+            setFastConvergeAttr(ViDev, CVI_TRUE);
+    }
 
-				MEDIA_CHECK_RET(CVI_VI_CreatePipe(ViPipe, &stPipeAttr), "CVI_VI_CreatePipe fail");
-				MEDIA_CHECK_RET(CVI_VI_StartPipe(ViPipe), "CVI_VI_StartPipe fail");
-			}
-		}
+    for (int i = 0; i < devNum; i++) {
+        ViDev = pstViCfg->pstDevInfo[i].u8AttachDev > 0 ?
+                VI_MAX_PHY_DEV_NUM + pstViCfg->pstDevInfo[i].u8AttachDev - 1 : i;
+        ISP_PUB_ATTR_S stPubAttr = { 0 };
 
-		if (!pstViCfg->bPatgen && pstViCfg->bFastConverge == CVI_TRUE) {
-			ISP_AE_BOOT_FAST_CONVERGE_S stConvergeAttr = {0};
+        stPubAttr.stWndRect.u32Width = stPubAttr.stSnsSize.u32Width = stViDevAttr[ViDev].stSize.u32Width;
+        stPubAttr.stWndRect.u32Height = stPubAttr.stSnsSize.u32Height = stViDevAttr[ViDev].stSize.u32Height;
+        if (pstViCfg->pstSensorCfg[i].s32Framerate != 0) {
+            stPubAttr.f32FrameRate = pstViCfg->pstSensorCfg[i].s32Framerate;
+        } else {
+            stPubAttr.f32FrameRate = 30;
+        }
+        stPubAttr.enBayer = stViDevAttr[ViDev].enBayerFormat;
+        stPubAttr.enWDRMode = stViDevAttr[ViDev].stWDRAttr.enWDRMode;
+        printf("[MEDIA_BOOT] ISP start pipe=%d begin\n", i);
+        MEDIA_CHECK_RET(start_isp(stPubAttr, i), "start_isp fail");
+        printf("[MEDIA_BOOT] ISP start pipe=%d done\n", i);
+    }
 
-			stConvergeAttr.bEnable = CVI_TRUE;
-			if (pstViCfg->pstIspCfg[i].s8FastConvergeAvailableNode == 0) {
-				//default
-				CVI_S16 firstFrLuma[5] = {62, 77, 173, 343, 724};
-				CVI_S16 targetBv[5] = {89, 194, 479, 533, 721};
+    for (int i = 0; i < devNum; i++) {
+        ViDev = pstViCfg->pstDevInfo[i].u8AttachDev > 0 ?
+                VI_MAX_PHY_DEV_NUM + pstViCfg->pstDevInfo[i].u8AttachDev - 1 : i;
 
-				memcpy(stConvergeAttr.firstFrLuma, firstFrLuma, sizeof(firstFrLuma));
-				memcpy(stConvergeAttr.targetBv, targetBv, sizeof(targetBv));
-			} else {
-				stConvergeAttr.availableNode = pstViCfg->pstIspCfg[i].s8FastConvergeAvailableNode;
-				for (int j = 0; j < pstViCfg->pstIspCfg[i].s8FastConvergeAvailableNode; j++) {
-					stConvergeAttr.targetBv[j] = pstViCfg->pstIspCfg[i].as16targetBv[j];
-					stConvergeAttr.firstFrLuma[j] = pstViCfg->pstIspCfg[i].as16firstFrLuma[j];
-				}
-			}
-			setFastConvergeAttr(ViDev, stConvergeAttr);
-		}
-	}
+        if (pSnsObj[i]->pfnMirrorFlip) {
+            MEDIA_CHECK_RET(CVI_VI_RegChnFlipMirrorCallBack(i, ViDev,
+                            (void *)pSnsObj[i]->pfnMirrorFlip),
+                            "CVI_VI_RegChnFlipMirrorCallBack fail");
+        }
+        if (g_stSnsrSensorFunc[i].pfn_cmos_sensor_init) {
+            printf("[MEDIA_BOOT] sensor register init pipe=%d begin\n", i);
+            g_stSnsrSensorFunc[i].pfn_cmos_sensor_init(i);
+            printf("[MEDIA_BOOT] sensor register init pipe=%d done\n", i);
+        }
+    }
 
-	for (int i = 0; i < devNum; i++) {
-		for (j = 0; j < VI_MAX_PIPE_NUM; j++) {
-			ViPipe = pstViCfg->pstPipeInfo[i].pipe[j];
-			if (ViPipe >= 0 && ViPipe < VI_MAX_PIPE_NUM) {
-				ISP_PUB_ATTR_S stPubAttr = { 0 };
-				if (pstViCfg->pstSensorCfg[i].s32Framerate != 0) {
-					stPubAttr.f32FrameRate = pstViCfg->pstSensorCfg[i].s32Framerate;
-				} else {
-					stPubAttr.f32FrameRate = 30;
-				}
-				stPubAttr.stWndRect.u32Width = stPubAttr.stSnsSize.u32Width = stViDevAttr[i].stSize.u32Width;
-				stPubAttr.stWndRect.u32Height = stPubAttr.stSnsSize.u32Height = stViDevAttr[i].stSize.u32Height;
-				stPubAttr.enBayer = stViDevAttr[i].enBayerFormat;
-				stPubAttr.enWDRMode = stViDevAttr[i].stWDRAttr.enWDRMode;
+    VI_CHN_ATTR_S stChnAttr = {0};
 
-				stISP_FunctionFromOut.pfnMediaVideoInit = MEDIA_VIDEO_Init;
-				stISP_FunctionFromOut.pfnMediaVideoDeinit = MEDIA_VIDEO_Deinit;
-				if (pstViCfg->pstIspCfg[i].s8ByPassNum != 0) {
-					CVI_ISP_SetBypassFrm(ViPipe, pstViCfg->pstIspCfg[i].s8ByPassNum);// set by pass frm
-				}
-				if (!pstViCfg->bPatgen)
-					MEDIA_CHECK_RET(start_isp(stPubAttr, stISP_FunctionFromOut, ViPipe), "start_isp fail");
-			}
-		}
-	}
+    for (int i = 0; i < devNum; i++) {
+        ViChn = i;
+        ViDev = pstViCfg->pstDevInfo[i].u8AttachDev > 0 ?
+                VI_MAX_PHY_DEV_NUM + pstViCfg->pstDevInfo[i].u8AttachDev - 1 : i;
+        MEDIA_CHECK_RET(getChnAttr(i, &stChnAttr), "getChnAttr fail");
+        stChnAttr.enPixelFormat = PIXEL_FORMAT_NV21;
+        stChnAttr.enCompressMode = COMPRESS_MODE_NONE;
+        stChnAttr.u32BindVbPool = -1;
+        stChnAttr.bSingleVb = CVI_FALSE;
+        printf("[MEDIA_BOOT] VI_SetChnAttr pipe=%d chn=%d begin\n", i, ViChn);
+        MEDIA_CHECK_RET(CVI_VI_SetChnAttr(i, ViChn, &stChnAttr), "CVI_VI_SetChnAttr fail");
+        printf("[MEDIA_BOOT] VI_SetChnAttr pipe=%d chn=%d done\n", i, ViChn);
 
-	for (int i = 0; i < devNum; i++) {
-		pSnsObj[i] = gstSensorCfg.sns_cfg.pstSnsObj[i];
+        if (pstViCfg->pstDevInfo[i].stViLdcCfg.bLdcEn) {
+            MEDIABUG_PRINTF("VI LDC is not enabled in phobos3 MW path\n");
+        }
 
-		for (j = 0; j < VI_MAX_PIPE_NUM; j++) {
-			ViPipe = pstViCfg->pstPipeInfo[i].pipe[j];
-			if (ViPipe >= 0 && ViPipe < VI_MAX_PIPE_NUM) {
-				MEDIA_CHECK_RET(getChnAttr(pstViCfg, i, &stChnAttr), "getChnAttr fail");
-				stChnAttr.enCompressMode = pstViCfg->pstChnInfo[ViChn].enCompressMode;
-				stChnAttr.enPixelFormat = pstViCfg->pstChnInfo[ViChn].enPixFormat;
-				if (pstViCfg->pstSensorCfg[i].u8Orien <= 3) {
-					stChnAttr.bMirror = pstViCfg->pstSensorCfg[i].u8Orien & 0x1;
-					stChnAttr.bFlip = pstViCfg->pstSensorCfg[i].u8Orien & 0x2;
-				}
-				MEDIA_CHECK_RET(CVI_VI_SetChnAttr(ViPipe, ViChn, &stChnAttr), "CVI_VI_SetChnAttr fail");
-				if (!pstViCfg->bPatgen && pSnsObj[i]->pfnMirrorFlip) {
-					CVI_VI_RegChnFlipMirrorCallBack(ViPipe, ViChn, (void *)pSnsObj[i]->pfnMirrorFlip);
-				}
-				MEDIA_CHECK_RET(CVI_VI_EnableChn(ViPipe, ViChn), "CVI_VI_EnableChn fail");
-				if (pstViCfg->pstSensorCfg[i].u8Rotation != ROTATION_0) {
-					MEDIA_CHECK_RET(CVI_VI_SetChnRotation(ViPipe, ViChn, pstViCfg->pstSensorCfg[i].u8Rotation),
-								"CVI_VI_SetChnRotation fail");
-				}
-			}
-		}
-	}
+        printf("[MEDIA_BOOT] VI_EnableChn pipe=%d chn=%d begin\n", i, ViChn);
+        MEDIA_CHECK_RET(CVI_VI_EnableChn(i, ViChn), "CVI_VI_EnableChn fail");
+        printf("[MEDIA_BOOT] VI_EnableChn pipe=%d chn=%d done\n", i, ViChn);
+        if(pstViCfg->pstSensorCfg[i].u8Rotation != ROTATION_0) {
+            MEDIA_CHECK_RET(CVI_VI_SetChnRotation(ViDev,ViChn,pstViCfg->pstSensorCfg[i].u8Rotation),"CVI_VI_SetChnRotation fail");
+        }
+    }
 
-	int scene_mode = PARAM_getSceneMode();
-	//TODO:need fix complie error
-	CVI_BIN_ImportBinData(pstViCfg->pstIspCfg[scene_mode].stPQBinDes[scene_mode].pIspBinData,
-	pstViCfg->pstIspCfg[scene_mode].stPQBinDes[scene_mode].u32IspBinDataLen);
 
-	for (int i = 0; i < devNum; i++) {
-		for (j = 0; j < VI_MAX_PIPE_NUM; j++) {
-			ViPipe = pstViCfg->pstPipeInfo[i].pipe[j];
-			if (ViPipe >= 0 && ViPipe < VI_MAX_PIPE_NUM) {
-				if (!pstViCfg->bPatgen && pstViCfg->pstIspCfg[scene_mode].bMonoSet[i]) {
-					MEDIA_VIDEO_ViSetImageMono(ViPipe);
-				}
-			}
-		}
-	}
+    int scene_mode = PARAM_getSceneMode();
 
-	return CVI_SUCCESS;
+    for (int i = 0; i < devNum; i++) {
+        if (pstViCfg->pstIspCfg[scene_mode].astPQBinDes[i].pIspBinData && pstViCfg->pstIspCfg[scene_mode].astPQBinDes[i].u32IspBinDataLen > 0) {
+            MEDIA_CHECK_RET(CVI_BIN_LoadParamFromBinEx(pstViCfg->pstIspCfg[scene_mode].astPQBinDes[i].binID,
+                pstViCfg->pstIspCfg[scene_mode].astPQBinDes[i].pIspBinData,
+                pstViCfg->pstIspCfg[scene_mode].astPQBinDes[i].u32IspBinDataLen),
+                "CVI_BIN_LoadParamFromBinEx(%d) fail", pstViCfg->pstIspCfg[scene_mode].astPQBinDes[i].binID);
+        }
+
+    }
+
+    for (int i = 0; i < devNum; i++) {
+        ViDev = pstViCfg->pstDevInfo[i].u8AttachDev > 0 ?
+                VI_MAX_PHY_DEV_NUM + pstViCfg->pstDevInfo[i].u8AttachDev - 1 : i;
+        if(pstViCfg->pstIspCfg[scene_mode].bMonoSet[i]) {
+            MEDIA_VIDEO_ViSetImageMono(ViDev);
+        }
+    }
+
+#if CONFIG_SENSOR_DUAL_SWITCH
+    static VI_SYNC_TASK_NODE_S stSyncTask;
+    stSyncTask.name = "sns_switch0";
+    stSyncTask.isp_sync_task_call_back = dual_sns_sync_task_callback;
+
+    static VI_SYNC_TASK_NODE_S stSyncTask1;
+    stSyncTask1.name = "sns_switch1";
+    stSyncTask1.isp_sync_task_call_back = dual_sns_sync_task_callback;
+
+    MEDIA_CHECK_RET(CVI_VI_RegSyncTask(0, &stSyncTask), "CVI_VI_RegSyncTask fail");
+    MEDIA_CHECK_RET(CVI_VI_RegSyncTask(2, &stSyncTask1), "CVI_VI_RegSyncTask fail");
+#endif
+    printf("[MEDIA_BOOT] VI init done\n");
+    return CVI_SUCCESS;
 }
 
 int MEDIA_VIDEO_ViSetImageMono(VI_PIPE ViPipe)
 {
     CVI_S32 s32Ret = CVI_SUCCESS;
     ISP_MONO_ATTR_S stMonoAttr;
-    stMonoAttr.Enable = 1;
-    s32Ret = CVI_ISP_SetMonoAttr(ViPipe, &stMonoAttr);
-    if (s32Ret != CVI_SUCCESS) {
-        printf("SetMonoAttr pipe(%d) failed with %#x!\n", ViPipe, s32Ret);
-        return s32Ret;
-    }
+	stMonoAttr.Enable = 1;
+	s32Ret = CVI_ISP_SetMonoAttr(ViPipe, &stMonoAttr);
+	if (s32Ret != CVI_SUCCESS) {
+		printf("SetMonoAttr pipe(%d) failed with %#x!\n", ViPipe, s32Ret);
+		return s32Ret;
+	}
 
     return s32Ret;
 }
 
-int MEDIA_VIDEO_ViDeinit(PARAM_VI_CFG_S * pstViCfg)
-{
+int MEDIA_VIDEO_ViDeinit(PARAM_VI_CFG_S* pstViCfg) {
 	VI_DEV ViDev = 0;
-	VI_PIPE ViPipe = 0;
 	VI_CHN ViChn = 0;
-	CVI_U8 i = 0, j = 0;
+	CVI_S32 ret = CVI_SUCCESS;
+	CVI_U8 i = 0;
 
 	if (pstViCfg == NULL) {
 		return CVI_FAILURE;
 	}
-	// CVI_U8 dev_num = pstViCfg->u32WorkSnsCnt;
-
+	if (pstViCfg->u32WorkSnsCnt == 0) {
+		return CVI_SUCCESS;
+	}
 	for (i = 0; i < pstViCfg->u32WorkSnsCnt; i++) {
-		ViDev = i;
-		for (j = 0; j < VI_MAX_PIPE_NUM; j++) {
-			ViPipe = pstViCfg->pstPipeInfo[i].pipe[j];
-			if (ViPipe >= 0 && ViPipe < VI_MAX_PIPE_NUM) {
-				MEDIA_CHECK_RET(CVI_VI_DisableChn(ViPipe, ViChn), "CVI_VI_DisableChn fail");
-				MEDIA_CHECK_RET(stop_isp(ViPipe, ViDev), "stop isp fail");
-				MEDIA_CHECK_RET(CVI_VI_StopPipe(ViPipe), "CVI_VI_StopPipe fail");
-				MEDIA_CHECK_RET(CVI_VI_DestroyPipe(ViPipe), "CVI_VI_DestroyPipe fail");
-			}
+		ViChn = i;
+		ViDev = pstViCfg->pstDevInfo[i].u8AttachDev > 0
+				  ? VI_MAX_PHY_DEV_NUM + pstViCfg->pstDevInfo[i].u8AttachDev - 1
+				  : i;
+		MEDIA_CHECK_RET(stop_isp(ViDev), "stop_isp fail");
+		ret = CVI_VI_DisableChn(ViDev, ViChn);
+		if (ret != CVI_SUCCESS) {
+			MEDIABUG_PRINTF("CVI_VI_DisableChn FAIL!\n");
+			return CVI_FAILURE;
 		}
 
+		MEDIA_CHECK_RET(CVI_VI_DestroyPipe(ViDev), "CVI_VI_DestroyPipe fail");
 		//disable vi_dev
 		MEDIA_CHECK_RET(CVI_VI_DisableDev(ViDev), "CVI_VI_DisableDev fail");
-		MEDIA_CHECK_RET(CVI_VI_UnRegChnFlipMirrorCallBack(0, ViDev), "CVI_VI_UnRegChnFlipMirrorCallBack");
+		MEDIA_CHECK_RET(CVI_VI_UnRegChnFlipMirrorCallBack(0, ViDev),
+						"CVI_VI_UnRegChnFlipMirrorCallBack");
 	}
 
 	return CVI_SUCCESS;
@@ -739,6 +1045,44 @@ static int _MEDIA_VIDEO_ViDeInit()
     return MEDIA_VIDEO_ViDeinit(pstViCfg);
 }
 
+extern int osal_driver_init(void);
+extern void osal_driver_exit(void);
+extern int driver_cif_init(void);
+extern void driver_cif_exit(void);
+extern int vc_driver_init(void);
+extern void vc_driver_exit(void);
+
+int MEDIA_VIDEO_Driver_Init()
+{
+    MEDIA_CHECK_RET(osal_driver_init(), "osal_driver_init failed");
+    MEDIA_CHECK_RET(base_driver_init(), "base_driver_init failed");
+    MEDIA_CHECK_RET(sys_driver_init(), "sys_driver_init failed");
+    MEDIA_CHECK_RET(snsr_i2c_driver_init(), "snsr_i2c_driver_init failed");
+    MEDIA_CHECK_RET(vc_driver_init(), "vc_driver_init failed");
+    MEDIA_CHECK_RET(driver_cif_init(), "driver_cif_init failed");
+    MEDIA_CHECK_RET(vi_driver_init(), "vi_driver_init failed");
+    MEDIA_CHECK_RET(vpss_driver_init(), "vpss_driver_init failed");
+    MEDIA_CHECK_RET(rgn_driver_init(), "rgn_driver_init failed");
+    MEDIA_CHECK_RET(ldc_driver_init(), "ldc_driver_init failed");
+    return CVI_SUCCESS;
+}
+
+int MEDIA_VIDEO_Driver_Deinit()
+{
+    ldc_driver_exit();
+    rgn_driver_exit();
+    vpss_driver_exit();
+    vi_driver_exit();
+    driver_cif_exit();
+    vc_driver_exit();
+    snsr_i2c_driver_exit();
+    sys_driver_exit();
+    base_driver_exit();
+    osal_driver_exit();
+    return CVI_SUCCESS;
+}
+
+
 static int _MEDIA_VIDEO_SysVbInit()
 {
     PARAM_SYS_CFG_S * pstSysCtx = PARAM_getSysCtx();
@@ -748,37 +1092,57 @@ static int _MEDIA_VIDEO_SysVbInit()
 int MEDIA_VIDEO_SysVbInit(PARAM_SYS_CFG_S * pstSysCtx)
 {
     VI_VPSS_MODE_S stVIVPSSMode = {0};
+    PARAM_VI_CFG_S *pstViCfg = PARAM_getViCtx();
     CVI_U32 	u32BlkSize;
     CVI_U32 	u32RotBlkSize;
     VB_CONFIG_S stVbConfig;
     CVI_U32 i = 0;
+    CVI_U16 width;
+    CVI_U16 height;
 
     if(pstSysCtx == NULL) {
         return CVI_SUCCESS;
     }
+
+	LOG_LEVEL_CONF_S stConf = {CVI_ID_VPSS, 1, "vpss"};
+    MEDIA_CHECK_RET(CVI_LOG_SetLevelConf(&stConf), "CVI_LOG_SetLevelConf failed\n");
+
     MEDIA_CHECK_RET(CVI_SYS_Init(), "CVI_SYS_Init failed\n");
-    for(i = 0; i < VI_MAX_PIPE_NUM; i++) {
-        stVIVPSSMode.aenMode[i] = pstSysCtx->stVIVPSSMode.aenMode[i];
-    }
-    MEDIA_CHECK_RET(CVI_SYS_SetVIVPSSMode(&stVIVPSSMode),"CVI_SYS_SetVIVPSSMode failed\n");
+
+    printf("[MEDIA_BOOT] sensor driver setup begin\n");
+    MEDIA_CHECK_RET(_media_sensor_drv_init(pstViCfg), "sensor driver init failed");
+    printf("[MEDIA_BOOT] sensor driver setup done\n");
 
     //vb init
     memset(&stVbConfig, 0, sizeof(VB_CONFIG_S));
     stVbConfig.u32MaxPoolCnt = pstSysCtx->u8VbPoolCnt;
-    if (stVbConfig.u32MaxPoolCnt <= 0) {
-        return CVI_FAILURE;
-    }
-    for(i = 0 ; i < stVbConfig.u32MaxPoolCnt ; i++) {
-        u32BlkSize = COMMON_GetPicBufferSize(pstSysCtx->pstVbPool[i].u16width,pstSysCtx->pstVbPool[i].u16height,pstSysCtx->pstVbPool[i].fmt,
-        pstSysCtx->pstVbPool[i].enBitWidth,pstSysCtx->pstVbPool[i].enCmpMode,DEFAULT_ALIGN);
-        u32RotBlkSize = COMMON_GetPicBufferSize(pstSysCtx->pstVbPool[i].u16height,pstSysCtx->pstVbPool[i].u16width,pstSysCtx->pstVbPool[i].fmt,
-        pstSysCtx->pstVbPool[i].enBitWidth,pstSysCtx->pstVbPool[i].enCmpMode,DEFAULT_ALIGN);
+    for(i = 0 ; i<stVbConfig.u32MaxPoolCnt ; i++) {
+        width = ALIGN(pstSysCtx->pstVbPool[i].u16width, DEFAULT_ALIGN);
+        height = ALIGN(pstSysCtx->pstVbPool[i].u16height, DEFAULT_ALIGN);
+        u32BlkSize = COMMON_GetPicBufferSize(width, height, pstSysCtx->pstVbPool[i].fmt,
+            pstSysCtx->pstVbPool[i].enBitWidth, pstSysCtx->pstVbPool[i].enCmpMode, DEFAULT_ALIGN);
+        u32RotBlkSize = COMMON_GetPicBufferSize(height, width,pstSysCtx->pstVbPool[i].fmt,
+            pstSysCtx->pstVbPool[i].enBitWidth, pstSysCtx->pstVbPool[i].enCmpMode, DEFAULT_ALIGN);
         u32BlkSize = MAX2(u32BlkSize, u32RotBlkSize);
         stVbConfig.astCommPool[i].u32BlkSize	= u32BlkSize;
         stVbConfig.astCommPool[i].u32BlkCnt = pstSysCtx->pstVbPool[i].u8VbBlkCnt;
     }
+    printf("[MEDIA_BOOT] VB_SetConfig begin pools=%u\n", stVbConfig.u32MaxPoolCnt);
     MEDIA_CHECK_RET(CVI_VB_SetConfig(&stVbConfig), "CVI_VB_SetConfig failed\n");
+    printf("[MEDIA_BOOT] VB_SetConfig done\n");
+    printf("[MEDIA_BOOT] VB_Init begin\n");
     MEDIA_CHECK_RET(CVI_VB_Init(), "CVI_VB_Init failed\n");
+    printf("[MEDIA_BOOT] VB_Init done\n");
+
+    for(i = 0; i < pstSysCtx->u8ViCnt; i++) {
+        stVIVPSSMode.aenMode[i] = pstSysCtx->stVIVPSSMode.aenMode[i];
+    }
+    printf("[MEDIA_BOOT] SYS_SetVIVPSSMode begin\n");
+    MEDIA_CHECK_RET(CVI_SYS_SetVIVPSSMode(&stVIVPSSMode),"CVI_SYS_SetVIVPSSMode failed\n");
+
+	printf("[MEDIA_BOOT] VPSS_SetMode begin\n");
+	MEDIA_CHECK_RET(CVI_VPSS_SetMode(&pstSysCtx->stVPSSMode), "CVI_VPSS_SetMode failed\n");
+    printf("[MEDIA_BOOT] SysVb init done\n");
     return CVI_SUCCESS;
 }
 
@@ -789,6 +1153,7 @@ int MEDIA_VIDEO_SysVbDeinit()
     return CVI_SUCCESS;
 }
 
+#if CONFIG_APP_VPSS_SUPPORT
 int _MEDIA_VIDEO_VpssInit()
 {
     PARAM_VPSS_CFG_S * pstVpssCtx = PARAM_getVpssCtx();
@@ -798,65 +1163,75 @@ int _MEDIA_VIDEO_VpssInit()
 int MEDIA_VIDEO_VpssInit(PARAM_VPSS_CFG_S * pstVpssCtx)
 {
     VPSS_GRP VpssGrp = 0;
+    VI_DEV_ATTR_S stViDevAttr = {0};
     VPSS_GRP_ATTR_S * pstVpssGrp = NULL;
     VPSS_CHN_ATTR_S * pstVpssChn = NULL;
     CVI_U8 i = 0;
     CVI_U8 j = 0;
-	CVI_U32 tmp = 0;
+
 
     if(pstVpssCtx == NULL) {
         MEDIABUG_PRINTF("********MEDIA_VIDEO_VpssInit pstVpssCtx NULL err \n");
         return -1;
     }
-
-	MEDIA_CHECK_RET(CVI_VPSS_SetMode(&pstVpssCtx->stVPSSMode), "CVI_VPSS_SetMode failed\n");
+    if (pstVpssCtx->u8GrpCnt == 0) {
+        return CVI_SUCCESS;
+    }
+    printf("[MEDIA_BOOT] VPSS init begin groups=%u\n", pstVpssCtx->u8GrpCnt);
 
     for(i = 0; i < pstVpssCtx->u8GrpCnt; i++) {
-        if (!pstVpssCtx->pstVpssGrpCfg[i].bEnable) {
-            continue;
-        }
         pstVpssGrp = &pstVpssCtx->pstVpssGrpCfg[i].stVpssGrpAttr;
         VpssGrp = pstVpssCtx->pstVpssGrpCfg[i].VpssGrp;
-        if (pstVpssCtx->pstVpssGrpCfg[i].s32BindVidev != -1) {
-            if(pstVpssCtx->pstVpssGrpCfg[i].u8ViRotation == 90) {
-				tmp = pstVpssGrp->u32MaxH;
-				pstVpssGrp->u32MaxH = pstVpssGrp->u32MaxW;
-				pstVpssGrp->u32MaxW = tmp;
+        if(pstVpssCtx->pstVpssGrpCfg[i].s32BindVidev != -1) {
+			MEDIA_CHECK_RET(getDevAttr(pstVpssCtx->pstVpssGrpCfg[i].s32BindVidev, &stViDevAttr),
+							"getDevAttr fail");
+			if(pstVpssCtx->pstVpssGrpCfg[i].u8ViRotation == ROTATION_90) {
+                pstVpssGrp->u32MaxW = stViDevAttr.stSize.u32Height;
+                pstVpssGrp->u32MaxH = stViDevAttr.stSize.u32Width;
+            } else {
+                pstVpssGrp->u32MaxW = stViDevAttr.stSize.u32Width;
+                pstVpssGrp->u32MaxH = stViDevAttr.stSize.u32Height;
             }
         }
+        printf("[MEDIA_BOOT] VPSS_CreateGrp grp=%d begin\n", VpssGrp);
         MEDIA_CHECK_RET(CVI_VPSS_CreateGrp(VpssGrp, pstVpssGrp), "CVI_VPSS_CreateGrp failed\n");
+        printf("[MEDIA_BOOT] VPSS_CreateGrp grp=%d done\n", VpssGrp);
+
+		// Set Vpss Grp[i] Crop Configuration
+		if(pstVpssCtx->pstVpssGrpCfg[i].stVpssGrpCropInfo.bEnable == CVI_TRUE) {
+			MEDIA_CHECK_RET(CVI_VPSS_SetGrpCrop(VpssGrp, &pstVpssCtx->pstVpssGrpCfg[i].stVpssGrpCropInfo), "CVI_VPSS_SetGrpCrop failed\n");
+		}
+
         for(j = 0; j < pstVpssCtx->pstVpssGrpCfg[i].u8ChnCnt; j++) {
             pstVpssChn = &pstVpssCtx->pstVpssGrpCfg[i].pstChnCfg[j].stVpssChnAttr;
             MEDIA_CHECK_RET(CVI_VPSS_SetChnAttr(VpssGrp, j, pstVpssChn), "CVI_VPSS_SetChnAttr failed\n");
-
             if (pstVpssCtx->pstVpssGrpCfg[i].pstChnCfg[j].stVpssChnBufWrap.bEnable) {
                 MEDIA_CHECK_RET(CVI_VPSS_SetChnBufWrapAttr(VpssGrp, j,
                     &pstVpssCtx->pstVpssGrpCfg[i].pstChnCfg[j].stVpssChnBufWrap),
                     "CVI_VPSS_SetChnBufWrapAttr failed\n");
             }
 
+            if (pstVpssCtx->pstVpssGrpCfg[i].pstChnCfg[j].stVpssLdcCfg.bLdcEn) {
+                MEDIABUG_PRINTF("VPSS LDC is not enabled in phobos3 MW path\n");
+            }
             MEDIA_CHECK_RET(CVI_VPSS_EnableChn(VpssGrp, j), "CVI_VPSS_EnableChn failed\n");
-
-            /*set vpss chn rotation*/
+            CVI_VPSS_SetChnScaleCoefLevel(i, j, VPSS_SCALE_COEF_BICUBIC);
             if(pstVpssCtx->pstVpssGrpCfg[i].pstChnCfg[j].u8Rotation != ROTATION_0) {
-                MEDIA_CHECK_RET(CVI_VPSS_SetChnRotation(VpssGrp, j, pstVpssCtx->pstVpssGrpCfg[i].pstChnCfg[j].u8Rotation)
-                                , "CVI_VPSS_SetChnRotation failed\n");
+                CVI_VPSS_SetChnRotation(VpssGrp, j, pstVpssCtx->pstVpssGrpCfg[i].pstChnCfg[j].u8Rotation);
             }
-
-            /*set vpss chn bind vb pool*/
-            if(pstVpssCtx->pstVpssGrpCfg[i].pstChnCfg[j].u8VpssAttachEnable != ROTATION_0) {
-                MEDIA_CHECK_RET(CVI_VPSS_AttachVbPool(VpssGrp, j, pstVpssCtx->pstVpssGrpCfg[i].pstChnCfg[j].u8VpssAttachId)
-                                , "CVI_VPSS_AttachVbPool failed\n");
-            }
+			// Set VPSS Grp[i] Chn[j] Crop Configuration
+			if (pstVpssCtx->pstVpssGrpCfg[i].pstChnCfg[j].stVpssChnCropInfo.bEnable == CVI_TRUE) {
+				MEDIA_CHECK_RET(CVI_VPSS_SetChnCrop(VpssGrp, j, &pstVpssCtx->pstVpssGrpCfg[i].pstChnCfg[j].stVpssChnCropInfo), "CVI_VPSS_SetChnCrop failed\n");
+			}
         }
+        printf("[MEDIA_BOOT] VPSS_StartGrp grp=%d begin\n", VpssGrp);
         MEDIA_CHECK_RET(CVI_VPSS_StartGrp(VpssGrp), "CVI_VPSS_StartGrp failed\n");
-        if(pstVpssCtx->pstVpssGrpCfg[i].stVpssGrpCropInfo.bEnable == CVI_TRUE) {
-            CVI_VPSS_SetGrpCrop(VpssGrp, &pstVpssCtx->pstVpssGrpCfg[i].stVpssGrpCropInfo);
-        }
+        printf("[MEDIA_BOOT] VPSS_StartGrp grp=%d done\n", VpssGrp);
         if(pstVpssCtx->pstVpssGrpCfg[i].bBindMode == CVI_TRUE) {
             MEDIA_CHECK_RET(CVI_SYS_Bind(&pstVpssCtx->pstVpssGrpCfg[i].astChn[0], &pstVpssCtx->pstVpssGrpCfg[i].astChn[1]), "CVI_SYS_Bind err");
         }
     }
+    printf("[MEDIA_BOOT] VPSS init done\n");
     return CVI_SUCCESS;
 }
 
@@ -869,7 +1244,10 @@ int MEDIA_VIDEO_VpssDeinit(PARAM_VPSS_CFG_S * pstVpssCtx)
     if(pstVpssCtx == NULL) {
         return CVI_FAILURE;
     }
-    for(i = 0; i < pstVpssCtx->u8GrpCnt; i++) {
+    if (pstVpssCtx->u8GrpCnt == 0) {
+        return CVI_SUCCESS;
+    }
+    for (i = 0; i < pstVpssCtx->u8GrpCnt; i++) {
         pstVpssGrpCfg = &pstVpssCtx->pstVpssGrpCfg[i];
         if(pstVpssCtx->pstVpssGrpCfg[i].bBindMode == CVI_TRUE) {
             MEDIA_CHECK_RET(CVI_SYS_UnBind(&pstVpssCtx->pstVpssGrpCfg[i].astChn[0], &pstVpssCtx->pstVpssGrpCfg[i].astChn[1]),"CVI_SYS_UnBind fail");
@@ -900,74 +1278,15 @@ static int _MEDIA_VIDEO_VpssDeinit()
     PARAM_VPSS_CFG_S * pstVpssCtx = PARAM_getVpssCtx();
     return MEDIA_VIDEO_VpssDeinit(pstVpssCtx);
 }
+#endif
 
-int _MEDIA_VIDEO_DSIInit(int devno, const struct dsc_instr *cmds, int size)
-{
-    CVI_S32 s32Ret = CVI_SUCCESS;
-
-    for (int i = 0; i < size; i++) {
-        const struct dsc_instr *instr = &cmds[i];
-        struct cmd_info_s cmd_info = {
-            .devno = devno,
-            .cmd_size = instr->size,
-            .data_type = instr->data_type,
-            .cmd = (void *)instr->data
-        };
-
-        s32Ret = mipi_tx_send_cmd(0, &cmd_info);
-        if (s32Ret != CVI_SUCCESS) {
-            MEDIABUG_PRINTF("dsi init failed at %d instr.\n", i);
-            return CVI_FAILURE;
-        }
-        if (instr->delay) {
-            udelay(instr->delay * 1000);
-        }
-    }
-
-    return 0;
-}
-
-#if (!defined(CONFIG_SUPPORT_VO) || (CONFIG_SUPPORT_VO))
-static void _MEDIA_VIDEO_MIPI_TX_Init(void)
-{
-    int fd = 0;
-    CVI_S32 s32Ret = CVI_SUCCESS;
-    struct panel_desc_s *desc = &panel_desc;
-
-    s32Ret = mipi_tx_disable(fd);
-    if (s32Ret != CVI_SUCCESS) {
-        MEDIABUG_PRINTF("mipi_tx_disable failed with %#x\n", s32Ret);
-        return;
-    }
-    s32Ret = mipi_tx_cfg(fd, desc->dev_cfg);
-    if (s32Ret != CVI_SUCCESS) {
-        MEDIABUG_PRINTF("mipi_tx_cfg failed with %#x\n", s32Ret);
-        return;
-    }
-    s32Ret = _MEDIA_VIDEO_DSIInit(0, desc->dsi_init_cmds, desc->dsi_init_cmds_size);
-    if (s32Ret != CVI_SUCCESS) {
-        MEDIABUG_PRINTF("dsi_init failed with %#x\n", s32Ret);
-        return;
-    }
-    s32Ret = mipi_tx_set_hs_settle(fd, desc->hs_timing_cfg);
-    if (s32Ret != CVI_SUCCESS) {
-        MEDIABUG_PRINTF("mipi_tx_set_hs_settle failed with %#x\n", s32Ret);
-        return;
-    }
-    s32Ret = mipi_tx_enable(fd);
-    if (s32Ret != CVI_SUCCESS) {
-        MEDIABUG_PRINTF("mipi_tx_enable failed with %#x\n", s32Ret);
-        return;
-    }
-    printf("Init for MIPI-Driver-%s\n", desc->panel_name);
-}
 
 int MEDIA_VIDEO_VoInit(PARAM_VO_CFG_S * pstVoCtx)
 {
     //vo init
     CVI_S32 i = 0;
     CVI_S32 j = 0;
-    PARAM_VO_CONFIG_S * pstVoConfig = NULL;
+    VO_CONFIG_S * pstVoConfig = NULL;
     VO_VIDEO_LAYER_ATTR_S * pstLayerAttr = NULL;
     VO_CHN_ATTR_S * pstVOChnAttr = NULL;
 
@@ -978,8 +1297,6 @@ int MEDIA_VIDEO_VoInit(PARAM_VO_CFG_S * pstVoCtx)
     if (pstVoCtx->u8VoCnt == 0) {
         return CVI_SUCCESS;
     }
-    _MEDIA_VIDEO_MIPI_TX_Init();
-
     for(i = 0 ;i < pstVoCtx->u8VoCnt;i++) {
         pstVoConfig = &pstVoCtx->pstVoCfg[i].stVoConfig;
         pstLayerAttr = &pstVoCtx->pstVoCfg[i].stLayerAttr;
@@ -997,29 +1314,26 @@ int MEDIA_VIDEO_VoInit(PARAM_VO_CFG_S * pstVoCtx)
             CVI_VO_SetChnRotation(pstVoCtx->pstVoCfg[i].VoLayer,j,pstVoCtx->pstVoCfg[i].u8ChnRotation);
             MEDIA_CHECK_RET(CVI_VO_EnableChn(pstVoCtx->pstVoCfg[i].VoLayer, j), "CVI_VO_EnableChn failed!\n");
         }
-        if(pstVoCtx->pstVoCfg[i].u8Bindmode == true){
-            MEDIA_CHECK_RET(CVI_SYS_Bind(&pstVoCtx->pstVoCfg[i].stSrcChn, &pstVoCtx->pstVoCfg[i].stDestChn), "CVI_SYS_Bind(VPSS-VO)");
-        }
+        MEDIA_CHECK_RET(CVI_SYS_Bind(&pstVoCtx->pstVoCfg[i].stSrcChn, &pstVoCtx->pstVoCfg[i].stDestChn), "CVI_SYS_Bind(VPSS-VO)");
     }
-
     MEDIABUG_PRINTF("******start vo******\n");
-
-#if (!defined(CONFIG_ALIOSLOGO) || (CONFIG_ALIOSLOGO))
-	//show logo
-	CVI_Media_Vdec_Logo();
-#endif
-
     return CVI_SUCCESS;
 }
 
 static int _MEDIA_VIDEO_VoInit()
 {
+#if (CONFIG_APP_VO_SUPPORT == 0)
+    return 0;
+#endif
     PARAM_VO_CFG_S * pstVoCtx = PARAM_getVoCtx();
     return MEDIA_VIDEO_VoInit(pstVoCtx);
 }
 
 int MEDIA_VIDEO_VoDeinit(PARAM_VO_CFG_S * pstVoCtx)
 {
+#if (CONFIG_APP_VO_SUPPORT == 0)
+    return 0;
+#endif
     CVI_S32 i = 0;
     CVI_S32 j = 0;
     VO_DEV VoDev = 0;
@@ -1028,6 +1342,9 @@ int MEDIA_VIDEO_VoDeinit(PARAM_VO_CFG_S * pstVoCtx)
 
     if(!pstVoCtx) {
         return CVI_FAILURE;
+    }
+    if (pstVoCtx->u8VoCnt == 0) {
+        return CVI_SUCCESS;
     }
     for(i = 0 ;i < pstVoCtx->u8VoCnt;i++) {
         VoDev = pstVoCtx->pstVoCfg[i].stVoConfig.VoDev;
@@ -1049,7 +1366,28 @@ static int _MEDIA_VIDEO_VoDeinit()
     PARAM_VO_CFG_S * pstVoCtx = PARAM_getVoCtx();
     return MEDIA_VIDEO_VoDeinit(pstVoCtx);
 }
-#endif
+
+
+#if CONFIG_APP_VENC_SUPPORT
+int MEDIA_VIDEO_VencGetStream(int VencChn,VENC_STREAM_S *pstStreamFrame,unsigned int blocktimeMs);
+
+// static void *streamProc(void *args)
+// {
+//     int chn = *((int *)args);
+//     VENC_STREAM_S stStream = {0};
+//     CVI_CHAR cName[32] = {0};
+//     snprintf(cName, sizeof(cName), "venc_stmproc_%d", chn);
+// 	prctl(PR_SET_NAME, cName);
+
+//     while(1) {
+//         if(MEDIA_VIDEO_VencGetStream(chn, &stStream, 200) == CVI_SUCCESS) {
+//             // SendToRtsp(chn,&stStream);
+//             MEDIA_VIDEO_VencReleaseStream(chn,&stStream);
+//         }
+//         usleep(33*1000);
+//     }
+//     return 0;
+// }
 
 int MEDIA_VIDEO_VencChnInit(PARAM_VENC_CFG_S *pstVencCfg,int VencChn)
 {
@@ -1059,42 +1397,52 @@ int MEDIA_VIDEO_VencChnInit(PARAM_VENC_CFG_S *pstVencCfg,int VencChn)
     VENC_REF_PARAM_S stRefParam = {0};
     VENC_CHN_PARAM_S stChnParam = {0};
     VENC_ROI_ATTR_S stRoiAttr = {0};
+#if !CONFIG_DISABLE_VENC_H265
     VENC_H265_VUI_S stH265Vui = {0};
+#endif
+#if !CONFIG_DISABLE_VENC_H264
     VENC_H264_ENTROPY_S stH264EntropyEnc = {0};
     VENC_H264_VUI_S stH264Vui = {0};
+#endif
     VENC_JPEG_PARAM_S stJpegParam = {0};
-    VPSS_CHN_ATTR_S stVpssChnAttr = {0};
+// #if !(CONFIG_USBD_UVC)
     VENC_RECV_PIC_PARAM_S stRecvParam = {0};
+// #endif
+    VPSS_CHN_ATTR_S stVpssChnAttr = {0};
     MMF_CHN_S stSrcChn;
     MMF_CHN_S stDestChn;
     ROTATION_E enRotation;
     PARAM_VENC_CHN_CFG_S *pstVecncChnCtx = NULL;
 
     if(!pstVencCfg) {
-        MEDIABUG_PRINTF("pstVencCfg is null. \n");
         return CVI_FAILURE;
     }
     if (VencChn >= pstVencCfg->s32VencChnCnt) {
-        MEDIABUG_PRINTF("VencChn >= VencChnCnt. \n");
         return CVI_FAILURE;
     }
-
+    if(pstVencCfg->s32VencChnCnt == 0) {
+        return CVI_SUCCESS;
+    }
     pstVecncChnCtx = &pstVencCfg->pstVencChnCfg[VencChn];
 
     if(pstVecncChnCtx == NULL) {
-        MEDIABUG_PRINTF("pstVecncChnCtx is null. \n");
         return CVI_FAILURE;
     }
 
-    if (0 == pstVecncChnCtx->stChnParam.bEnable) {
-        return CVI_SUCCESS;
-    }
-
     VencChn = pstVecncChnCtx->stChnParam.u8VencChn;
-    if(pstVecncChnCtx->stChnParam.astChn[0].enModId == CVI_ID_VPSS && pstVecncChnCtx->stChnParam.u16Width == 0 &&  pstVecncChnCtx->stChnParam.u16Height == 0) {
-        MEDIA_CHECK_RET(CVI_VPSS_GetChnAttr(pstVecncChnCtx->stChnParam.astChn[0].s32DevId, pstVecncChnCtx->stChnParam.astChn[0].s32ChnId, &stVpssChnAttr), "CVI_VPSS_GetChnAttr");
+    if((pstVecncChnCtx->stChnParam.u8ModId == CVI_ID_VPSS || pstVecncChnCtx->stChnParam.u8ModId == 0) && pstVecncChnCtx->stChnParam.u16Width == 0 &&  pstVecncChnCtx->stChnParam.u16Height == 0) {
+        printf("[MEDIA_BOOT] VENC chn=%d VPSS_GetChnAttr dev=%u chn=%u begin\n",
+               VencChn, pstVecncChnCtx->stChnParam.u8DevId,
+               pstVecncChnCtx->stChnParam.u8DevChnid);
+        if (CVI_VPSS_GetChnAttr(pstVecncChnCtx->stChnParam.u8DevId, pstVecncChnCtx->stChnParam.u8DevChnid, &stVpssChnAttr) != CVI_SUCCESS) {
+            return MEDIA_VIDEO_RET_DEFER;
+        }
+        printf("[MEDIA_BOOT] VENC chn=%d VPSS_GetChnAttr done size=%ux%u\n",
+               VencChn, stVpssChnAttr.u32Width, stVpssChnAttr.u32Height);
         // if VPSS enable rotation, need exchange width and height
-        MEDIA_CHECK_RET(CVI_VPSS_GetChnRotation(pstVecncChnCtx->stChnParam.astChn[0].s32DevId, pstVecncChnCtx->stChnParam.astChn[0].s32ChnId, &enRotation), "CVI_VPSS_GetChnRotation");
+        printf("[MEDIA_BOOT] VENC chn=%d VPSS_GetChnRotation begin\n", VencChn);
+        MEDIA_CHECK_RET(CVI_VPSS_GetChnRotation(pstVecncChnCtx->stChnParam.u8DevId, pstVecncChnCtx->stChnParam.u8DevChnid, &enRotation), "CVI_VPSS_GetChnRotation");
+        printf("[MEDIA_BOOT] VENC chn=%d VPSS_GetChnRotation done\n", VencChn);
         if (ROTATION_90 == enRotation || ROTATION_270 == enRotation) {
             pstVecncChnCtx->stChnParam.u16Width = (CVI_U16)stVpssChnAttr.u32Height;
             pstVecncChnCtx->stChnParam.u16Height = (CVI_U16)stVpssChnAttr.u32Width;
@@ -1112,12 +1460,15 @@ int MEDIA_VIDEO_VencChnInit(PARAM_VENC_CFG_S *pstVencCfg,int VencChn)
     stAttr.stVencAttr.u32BufSize = pstVecncChnCtx->stChnParam.u32BitStreamBufSize;
     stAttr.stVencAttr.u32Profile = pstVecncChnCtx->stChnParam.u8Profile;
     stAttr.stVencAttr.bByFrame = CVI_TRUE;
-    stAttr.stVencAttr.bIsoSendFrmEn = CVI_FALSE;
     stAttr.stVencAttr.u32PicWidth = pstVecncChnCtx->stChnParam.u16Width;
     stAttr.stVencAttr.u32PicHeight = pstVecncChnCtx->stChnParam.u16Height;
     stAttr.stVencAttr.bSingleCore = 0;
-    stAttr.stVencAttr.bEsBufQueueEn = pstVecncChnCtx->stChnParam.u8EsBufQueueEn;
-    stAttr.stVencAttr.bIsoSendFrmEn = pstVecncChnCtx->stChnParam.u8IsoSendFrmEn;
+    stAttr.stVencAttr.bEsBufQueueEn = 1;
+    if (pstVecncChnCtx->stChnParam.u16EnType == PT_H264 || pstVecncChnCtx->stChnParam.u16EnType == PT_H265) {
+        stAttr.stVencAttr.bIsoSendFrmEn = 1;
+    } else {
+        stAttr.stVencAttr.bIsoSendFrmEn = 0;
+    }
 
     stAttr.stRcAttr.enRcMode = pstVecncChnCtx->stRcParam.u16RcMode;
     switch (pstVecncChnCtx->stChnParam.u16EnType) {
@@ -1126,28 +1477,20 @@ int MEDIA_VIDEO_VencChnInit(PARAM_VENC_CFG_S *pstVencCfg,int VencChn)
                 stAttr.stRcAttr.stH264Cbr.bVariFpsEn = pstVecncChnCtx->stRcParam.u8VariFpsEn;
                 stAttr.stRcAttr.stH264Cbr.u32SrcFrameRate = pstVecncChnCtx->stRcParam.u8SrcFrameRate;
                 stAttr.stRcAttr.stH264Cbr.fr32DstFrameRate = pstVecncChnCtx->stRcParam.u8DstFrameRate;
-                stAttr.stRcAttr.stH264Cbr.u32BitRate = pstVecncChnCtx->stRcParam.u16BitRate;
+                stAttr.stRcAttr.stH264Cbr.u32BitRate = pstVecncChnCtx->stRcParam.u32BitRate;
                 stAttr.stRcAttr.stH264Cbr.u32Gop = pstVecncChnCtx->stRcParam.u16Gop;
                 stAttr.stRcAttr.stH264Cbr.u32StatTime = pstVecncChnCtx->stRcParam.u8StartTime;
             } else if (stAttr.stRcAttr.enRcMode == VENC_RC_MODE_H264VBR) {
                 stAttr.stRcAttr.stH264Vbr.bVariFpsEn = pstVecncChnCtx->stRcParam.u8VariFpsEn;
                 stAttr.stRcAttr.stH264Vbr.u32SrcFrameRate = pstVecncChnCtx->stRcParam.u8SrcFrameRate;
                 stAttr.stRcAttr.stH264Vbr.fr32DstFrameRate = pstVecncChnCtx->stRcParam.u8DstFrameRate;
-                stAttr.stRcAttr.stH264Vbr.u32MaxBitRate = pstVecncChnCtx->stRcParam.u16BitRate;
+                stAttr.stRcAttr.stH264Vbr.u32MaxBitRate = pstVecncChnCtx->stRcParam.u32BitRate;
                 stAttr.stRcAttr.stH264Vbr.u32Gop = pstVecncChnCtx->stRcParam.u16Gop;
                 stAttr.stRcAttr.stH264Vbr.u32StatTime = pstVecncChnCtx->stRcParam.u8StartTime;
-            } else if (stAttr.stRcAttr.enRcMode == VENC_RC_MODE_H264AVBR) {
-                stAttr.stRcAttr.stH264AVbr.bVariFpsEn = pstVecncChnCtx->stRcParam.u8VariFpsEn;
-                stAttr.stRcAttr.stH264AVbr.u32SrcFrameRate = pstVecncChnCtx->stRcParam.u8SrcFrameRate;
-                stAttr.stRcAttr.stH264AVbr.fr32DstFrameRate = pstVecncChnCtx->stRcParam.u8DstFrameRate;
-                stAttr.stRcAttr.stH264AVbr.u32MaxBitRate = pstVecncChnCtx->stRcParam.u16BitRate;
-                stAttr.stRcAttr.stH264AVbr.u32Gop = pstVecncChnCtx->stRcParam.u16Gop;
-                stAttr.stRcAttr.stH264AVbr.u32StatTime = pstVecncChnCtx->stRcParam.u8StartTime;
             } else {
-                MEDIABUG_PRINTF("PT_H264 Don't support RcMode:%d. \n", stAttr.stRcAttr.enRcMode);
                 return CVI_FAILURE;
             }
-			stAttr.stVencAttr.stAttrH264e.bRcnRefShareBuf = CVI_TRUE;
+            stAttr.stVencAttr.stAttrH264e.bSingleLumaBuf = 0;
             break;
         }
 
@@ -1156,28 +1499,19 @@ int MEDIA_VIDEO_VencChnInit(PARAM_VENC_CFG_S *pstVencCfg,int VencChn)
                 stAttr.stRcAttr.stH265Cbr.bVariFpsEn = pstVecncChnCtx->stRcParam.u8VariFpsEn;
                 stAttr.stRcAttr.stH265Cbr.u32SrcFrameRate = pstVecncChnCtx->stRcParam.u8SrcFrameRate;
                 stAttr.stRcAttr.stH265Cbr.fr32DstFrameRate = pstVecncChnCtx->stRcParam.u8DstFrameRate;
-                stAttr.stRcAttr.stH265Cbr.u32BitRate = pstVecncChnCtx->stRcParam.u16BitRate;
+                stAttr.stRcAttr.stH265Cbr.u32BitRate = pstVecncChnCtx->stRcParam.u32BitRate;
                 stAttr.stRcAttr.stH265Cbr.u32Gop = pstVecncChnCtx->stRcParam.u16Gop;
                 stAttr.stRcAttr.stH265Cbr.u32StatTime = pstVecncChnCtx->stRcParam.u8StartTime;
             } else if (stAttr.stRcAttr.enRcMode == VENC_RC_MODE_H265VBR) {
                 stAttr.stRcAttr.stH265Vbr.bVariFpsEn = pstVecncChnCtx->stRcParam.u8VariFpsEn;
                 stAttr.stRcAttr.stH265Vbr.u32SrcFrameRate = pstVecncChnCtx->stRcParam.u8SrcFrameRate;
                 stAttr.stRcAttr.stH265Vbr.fr32DstFrameRate = pstVecncChnCtx->stRcParam.u8DstFrameRate;
-                stAttr.stRcAttr.stH265Vbr.u32MaxBitRate = pstVecncChnCtx->stRcParam.u16BitRate;
+                stAttr.stRcAttr.stH265Vbr.u32MaxBitRate = pstVecncChnCtx->stRcParam.u32BitRate;
                 stAttr.stRcAttr.stH265Vbr.u32Gop = pstVecncChnCtx->stRcParam.u16Gop;
                 stAttr.stRcAttr.stH265Vbr.u32StatTime = pstVecncChnCtx->stRcParam.u8StartTime;
-            } else if (stAttr.stRcAttr.enRcMode == VENC_RC_MODE_H265AVBR) {
-                stAttr.stRcAttr.stH265AVbr.bVariFpsEn = pstVecncChnCtx->stRcParam.u8VariFpsEn;
-                stAttr.stRcAttr.stH265AVbr.u32SrcFrameRate = pstVecncChnCtx->stRcParam.u8SrcFrameRate;
-                stAttr.stRcAttr.stH265AVbr.fr32DstFrameRate = pstVecncChnCtx->stRcParam.u8DstFrameRate;
-                stAttr.stRcAttr.stH265AVbr.u32MaxBitRate = pstVecncChnCtx->stRcParam.u16BitRate;
-                stAttr.stRcAttr.stH265AVbr.u32Gop = pstVecncChnCtx->stRcParam.u16Gop;
-                stAttr.stRcAttr.stH265AVbr.u32StatTime = pstVecncChnCtx->stRcParam.u8StartTime;
             } else {
-                MEDIABUG_PRINTF("PT_H265 Don't support RcMode:%d. \n", stAttr.stRcAttr.enRcMode);
                 return CVI_FAILURE;
             }
-			stAttr.stVencAttr.stAttrH265e.bRcnRefShareBuf = CVI_TRUE;
             break;
         }
 
@@ -1185,15 +1519,18 @@ int MEDIA_VIDEO_VencChnInit(PARAM_VENC_CFG_S *pstVencCfg,int VencChn)
             if (stAttr.stRcAttr.enRcMode == VENC_RC_MODE_MJPEGCBR) {
                 stAttr.stRcAttr.stMjpegCbr.bVariFpsEn = pstVecncChnCtx->stRcParam.u8VariFpsEn;
                 stAttr.stRcAttr.stMjpegCbr.fr32DstFrameRate = pstVecncChnCtx->stRcParam.u8DstFrameRate;
-                stAttr.stRcAttr.stMjpegCbr.u32BitRate = pstVecncChnCtx->stRcParam.u16BitRate;
+                stAttr.stRcAttr.stMjpegCbr.u32BitRate = pstVecncChnCtx->stRcParam.u32BitRate;
                 stAttr.stRcAttr.stMjpegCbr.u32StatTime = pstVecncChnCtx->stRcParam.u8StartTime;
+            } else if (stAttr.stRcAttr.enRcMode == VENC_RC_MODE_MJPEGFIXQP) {
+                stAttr.stRcAttr.stMjpegFixQp.bVariFpsEn = pstVecncChnCtx->stRcParam.u8VariFpsEn;
+                stAttr.stRcAttr.stMjpegFixQp.fr32DstFrameRate = pstVecncChnCtx->stRcParam.u8DstFrameRate;
+                stAttr.stRcAttr.stMjpegFixQp.u32Qfactor = pstVecncChnCtx->stRcParam.u8Qfactor;
             } else if (stAttr.stRcAttr.enRcMode == VENC_RC_MODE_MJPEGVBR) {
-                stAttr.stRcAttr.stMjpegVbr.bVariFpsEn = pstVecncChnCtx->stRcParam.u8VariFpsEn;
-                stAttr.stRcAttr.stMjpegVbr.fr32DstFrameRate = pstVecncChnCtx->stRcParam.u8DstFrameRate;
-                stAttr.stRcAttr.stMjpegVbr.u32MaxBitRate = pstVecncChnCtx->stRcParam.u32MaxBitRate;
-                stAttr.stRcAttr.stMjpegVbr.u32StatTime = pstVecncChnCtx->stRcParam.u8StartTime;
+		stAttr.stRcAttr.stMjpegVbr.bVariFpsEn = pstVecncChnCtx->stRcParam.u8VariFpsEn;
+		stAttr.stRcAttr.stMjpegVbr.fr32DstFrameRate = pstVecncChnCtx->stRcParam.u8DstFrameRate;
+		stAttr.stRcAttr.stMjpegVbr.u32MaxBitRate = pstVecncChnCtx->stRcParam.u32MaxBitRate;
+		stAttr.stRcAttr.stMjpegVbr.u32StatTime = pstVecncChnCtx->stRcParam.u8StartTime;
             } else {
-                MEDIABUG_PRINTF("PT_MJPEG Don't support RcMode:%d. \n", stAttr.stRcAttr.enRcMode);
                 return CVI_FAILURE;
             }
             break;
@@ -1207,18 +1544,53 @@ int MEDIA_VIDEO_VencChnInit(PARAM_VENC_CFG_S *pstVencCfg,int VencChn)
         }
 
         default : {
-            MEDIABUG_PRINTF("Don't support enType:%d. \n", pstVecncChnCtx->stChnParam.u16EnType);
             return CVI_FAILURE;
         }
     }
     stAttr.stGopAttr.enGopMode = pstVecncChnCtx->stGopParam.u16gopMode;
     stAttr.stGopAttr.stNormalP.s32IPQpDelta = pstVecncChnCtx->stGopParam.s8IPQpDelta;
-    MEDIA_CHECK_RET(CVI_VENC_CreateChn(VencChn, &stAttr), "CVI_VENC_CreateChn");
 
+    switch (pstVecncChnCtx->stChnParam.u16EnType) {
+    case PT_H264:
+        stModParam.enVencModType = MODTYPE_H264E;
+        break;
+    case PT_H265:
+        stModParam.enVencModType = MODTYPE_H265E;
+        break;
+    case PT_JPEG:
+    case PT_MJPEG:
+        stModParam.enVencModType = MODTYPE_JPEGE;
+        break;
+    default:
+        return CVI_FAILURE;
+    }
+    printf("[MEDIA_BOOT] VENC chn=%d GetModParam type=%d begin\n",
+           VencChn, stModParam.enVencModType);
     MEDIA_CHECK_RET(CVI_VENC_GetModParam(&stModParam), "CVI_VENC_GetModParam");
-    MEDIA_CHECK_RET(CVI_VENC_SetModParam(&stModParam), "CVI_VENC_SetModParam");
+    printf("[MEDIA_BOOT] VENC chn=%d GetModParam done\n", VencChn);
+    if (pstVecncChnCtx->stChnParam.u16EnType == PT_JPEG ||
+        pstVecncChnCtx->stChnParam.u16EnType == PT_MJPEG) {
+        stModParam.stJpegeModParam.enJpegeFormat = JPEGE_FORMAT_CUSTOM;
+        stModParam.stJpegeModParam.JpegMarkerOrder[0] = JPEGE_MARKER_SOI;
+        stModParam.stJpegeModParam.JpegMarkerOrder[1] = JPEGE_MARKER_JFIF;
+        stModParam.stJpegeModParam.JpegMarkerOrder[2] = JPEGE_MARKER_DQT_MERGE;
+        stModParam.stJpegeModParam.JpegMarkerOrder[3] = JPEGE_MARKER_SOF0;
+        stModParam.stJpegeModParam.JpegMarkerOrder[4] = JPEGE_MARKER_DHT_MERGE;
+        stModParam.stJpegeModParam.JpegMarkerOrder[5] = JPEGE_MARKER_DRI;
+        stModParam.stJpegeModParam.JpegMarkerOrder[6] = JPEGE_MARKER_BUTT;
+        printf("[MEDIA_BOOT] VENC chn=%d SetModParam begin\n", VencChn);
+        MEDIA_CHECK_RET(CVI_VENC_SetModParam(&stModParam), "CVI_VENC_SetModParam");
+        printf("[MEDIA_BOOT] VENC chn=%d SetModParam done\n", VencChn);
+    }
 
+    printf("[MEDIA_BOOT] VENC chn=%d CreateChn size=%ux%u codec=%u begin\n",
+           VencChn, stAttr.stVencAttr.u32PicWidth,
+           stAttr.stVencAttr.u32PicHeight, stAttr.stVencAttr.enType);
+    MEDIA_CHECK_RET(CVI_VENC_CreateChn(VencChn, &stAttr), "CVI_VENC_CreateChn");
+    printf("[MEDIA_BOOT] VENC chn=%d CreateChn done\n", VencChn);
+    printf("[MEDIA_BOOT] VENC chn=%d GetRcParam begin\n", VencChn);
     MEDIA_CHECK_RET(CVI_VENC_GetRcParam(VencChn, &stRcParam), "CVI_VENC_GetRcParam");
+    printf("[MEDIA_BOOT] VENC chn=%d GetRcParam done\n", VencChn);
     stRcParam.s32FirstFrameStartQp = pstVecncChnCtx->stRcParam.u16FirstFrmstartQp;
     stRcParam.s32InitialDelay = pstVecncChnCtx->stRcParam.u16InitialDelay;
     stRcParam.u32ThrdLv = pstVecncChnCtx->stRcParam.u16ThrdLv;
@@ -1245,22 +1617,6 @@ int MEDIA_VIDEO_VencChnInit(PARAM_VENC_CFG_S *pstVencCfg,int VencChn)
                 stRcParam.stParamH264Vbr.u32MinIQp = pstVecncChnCtx->stRcParam.u8MinIqp;
                 stRcParam.stParamH264Vbr.u32MinQp = pstVecncChnCtx->stRcParam.u8MinQp;
                 stRcParam.stParamH264Vbr.s32ChangePos = pstVecncChnCtx->stRcParam.u8ChangePos;
-            } else if (stAttr.stRcAttr.enRcMode == VENC_RC_MODE_H264AVBR) {
-                stRcParam.stParamH264AVbr.bQpMapEn = CVI_FALSE;
-                stRcParam.stParamH264AVbr.s32MaxReEncodeTimes = pstVecncChnCtx->stRcParam.u8MaxReEncodeTimes;
-                stRcParam.stParamH264AVbr.u32MaxIprop = pstVecncChnCtx->stRcParam.u8MaxIprop;
-                stRcParam.stParamH264AVbr.u32MinIprop = pstVecncChnCtx->stRcParam.u8MinIprop;
-                stRcParam.stParamH264AVbr.u32MaxIQp = pstVecncChnCtx->stRcParam.u8MaxIqp;
-                stRcParam.stParamH264AVbr.u32MaxQp = pstVecncChnCtx->stRcParam.u8MaxQp;
-                stRcParam.stParamH264AVbr.u32MinIQp = pstVecncChnCtx->stRcParam.u8MinIqp;
-                stRcParam.stParamH264AVbr.u32MinQp = pstVecncChnCtx->stRcParam.u8MinQp;
-                stRcParam.stParamH264AVbr.s32ChangePos = pstVecncChnCtx->stRcParam.u8ChangePos;
-                stRcParam.stParamH264AVbr.s32MinStillPercent = pstVecncChnCtx->stRcParam.s32MinStillPercent;
-                stRcParam.stParamH264AVbr.u32MaxStillQP = pstVecncChnCtx->stRcParam.u32MaxStillQP;
-                stRcParam.stParamH264AVbr.u32MotionSensitivity = pstVecncChnCtx->stRcParam.u32MotionSensitivity;
-                stRcParam.stParamH264AVbr.s32AvbrFrmLostOpen = pstVecncChnCtx->stRcParam.s32AvbrFrmLostOpen;
-                stRcParam.stParamH264AVbr.s32AvbrFrmGap = pstVecncChnCtx->stRcParam.s32AvbrFrmGap;
-                stRcParam.stParamH264AVbr.s32AvbrPureStillThr = pstVecncChnCtx->stRcParam.s32AvbrPureStillThr;
             } else {
                 return CVI_FAILURE;
             }
@@ -1287,22 +1643,6 @@ int MEDIA_VIDEO_VencChnInit(PARAM_VENC_CFG_S *pstVencCfg,int VencChn)
                 stRcParam.stParamH265Vbr.u32MinIQp =  pstVecncChnCtx->stRcParam.u8MinIqp;
                 stRcParam.stParamH265Vbr.u32MinQp = pstVecncChnCtx->stRcParam.u8MinQp;
                 stRcParam.stParamH265Vbr.s32ChangePos = pstVecncChnCtx->stRcParam.u8ChangePos;
-            } else if (stAttr.stRcAttr.enRcMode == VENC_RC_MODE_H265AVBR) {
-                stRcParam.stParamH265AVbr.bQpMapEn = CVI_FALSE;
-                stRcParam.stParamH265AVbr.s32MaxReEncodeTimes = pstVecncChnCtx->stRcParam.u8MaxReEncodeTimes;
-                stRcParam.stParamH265AVbr.u32MaxIprop = pstVecncChnCtx->stRcParam.u8MaxIprop;
-                stRcParam.stParamH265AVbr.u32MinIprop = pstVecncChnCtx->stRcParam.u8MinIprop;
-                stRcParam.stParamH265AVbr.u32MaxIQp = pstVecncChnCtx->stRcParam.u8MaxIqp;
-                stRcParam.stParamH265AVbr.u32MaxQp = pstVecncChnCtx->stRcParam.u8MaxQp;
-                stRcParam.stParamH265AVbr.u32MinIQp =  pstVecncChnCtx->stRcParam.u8MinIqp;
-                stRcParam.stParamH265AVbr.u32MinQp = pstVecncChnCtx->stRcParam.u8MinQp;
-                stRcParam.stParamH265AVbr.s32ChangePos = pstVecncChnCtx->stRcParam.u8ChangePos;
-                stRcParam.stParamH265AVbr.s32MinStillPercent = pstVecncChnCtx->stRcParam.s32MinStillPercent;
-                stRcParam.stParamH265AVbr.u32MaxStillQP = pstVecncChnCtx->stRcParam.u32MaxStillQP;
-                stRcParam.stParamH265AVbr.u32MotionSensitivity = pstVecncChnCtx->stRcParam.u32MotionSensitivity;
-                stRcParam.stParamH265AVbr.s32AvbrFrmLostOpen = pstVecncChnCtx->stRcParam.s32AvbrFrmLostOpen;
-                stRcParam.stParamH265AVbr.s32AvbrFrmGap = pstVecncChnCtx->stRcParam.s32AvbrFrmGap;
-                stRcParam.stParamH265AVbr.s32AvbrPureStillThr = pstVecncChnCtx->stRcParam.s32AvbrPureStillThr;
             } else {
                 return CVI_FAILURE;
             }
@@ -1311,14 +1651,14 @@ int MEDIA_VIDEO_VencChnInit(PARAM_VENC_CFG_S *pstVencCfg,int VencChn)
 
         case PT_MJPEG: {
             if (stAttr.stRcAttr.enRcMode == VENC_RC_MODE_MJPEGCBR) {
-                stRcParam.stParamMjpegCbr.u32MaxQfactor = pstVecncChnCtx->stRcParam.u8MaxQfactor;
-                stRcParam.stParamMjpegCbr.u32MinQfactor = pstVecncChnCtx->stRcParam.u8MinQfactor;
+		stRcParam.stParamMjpegCbr.u32MaxQfactor = 99;
+		stRcParam.stParamMjpegCbr.u32MinQfactor = 1;
             } else if (stAttr.stRcAttr.enRcMode == VENC_RC_MODE_MJPEGFIXQP) {
                 break;
             } else if (stAttr.stRcAttr.enRcMode == VENC_RC_MODE_MJPEGVBR) {
-                stRcParam.stParamMjpegVbr.u32MaxQfactor = pstVecncChnCtx->stRcParam.u8MaxQfactor;
-                stRcParam.stParamMjpegVbr.u32MinQfactor = pstVecncChnCtx->stRcParam.u8MinQfactor;
-                stRcParam.stParamMjpegVbr.s32ChangePos  = pstVecncChnCtx->stRcParam.u8ChangePos;
+		stRcParam.stParamMjpegVbr.u32MaxQfactor = pstVecncChnCtx->stRcParam.u8MaxQfactor;
+		stRcParam.stParamMjpegVbr.u32MinQfactor = pstVecncChnCtx->stRcParam.u8MinQfactor;
+		stRcParam.stParamMjpegVbr.s32ChangePos  = pstVecncChnCtx->stRcParam.u8ChangePos;
             } else {
                 return CVI_FAILURE;
             }
@@ -1335,128 +1675,120 @@ int MEDIA_VIDEO_VencChnInit(PARAM_VENC_CFG_S *pstVencCfg,int VencChn)
         }
     }
 
+    printf("[MEDIA_BOOT] VENC chn=%d SetRcParam begin\n", VencChn);
     MEDIA_CHECK_RET(CVI_VENC_SetRcParam(VencChn, &stRcParam), "CVI_VENC_SetRcParam");
+    printf("[MEDIA_BOOT] VENC chn=%d SetRcParam done\n", VencChn);
 
+    printf("[MEDIA_BOOT] VENC chn=%d GetRefParam begin\n", VencChn);
     MEDIA_CHECK_RET(CVI_VENC_GetRefParam(VencChn, &stRefParam), "CVI_VENC_GetRefParam");
+    printf("[MEDIA_BOOT] VENC chn=%d GetRefParam done\n", VencChn);
     stRefParam.bEnablePred = 0;
     stRefParam.u32Base = 0;
     stRefParam.u32Enhance = 0;
+    printf("[MEDIA_BOOT] VENC chn=%d SetRefParam begin\n", VencChn);
     MEDIA_CHECK_RET(CVI_VENC_SetRefParam(VencChn, &stRefParam), "CVI_VENC_SetRefParam");
+    printf("[MEDIA_BOOT] VENC chn=%d SetRefParam done\n", VencChn);
 
+    printf("[MEDIA_BOOT] VENC chn=%d GetChnParam begin\n", VencChn);
     MEDIA_CHECK_RET(CVI_VENC_GetChnParam(VencChn, &stChnParam), "CVI_VENC_GetChnParam");
+    printf("[MEDIA_BOOT] VENC chn=%d GetChnParam done\n", VencChn);
     stChnParam.stFrameRate.s32SrcFrmRate = pstVecncChnCtx->stRcParam.u8SrcFrameRate;
     stChnParam.stFrameRate.s32DstFrmRate = pstVecncChnCtx->stRcParam.u8DstFrameRate;
 
+    printf("[MEDIA_BOOT] VENC chn=%d SetChnParam begin\n", VencChn);
     MEDIA_CHECK_RET(CVI_VENC_SetChnParam(VencChn, &stChnParam), "CVI_VENC_SetChnParam");
+    printf("[MEDIA_BOOT] VENC chn=%d SetChnParam done\n", VencChn);
 //ROI 暂时不设置
+    printf("[MEDIA_BOOT] VENC chn=%d ROI setup begin\n", VencChn);
     MEDIA_CHECK_RET(CVI_VENC_GetRoiAttr(VencChn, 0, &stRoiAttr), "CVI_VENC_GetRoiAttr");
     stRoiAttr.bEnable = CVI_FALSE;
     stRoiAttr.bAbsQp = CVI_FALSE;
     stRoiAttr.s32Qp = -2;
     stRoiAttr.u32Index = 0;
     MEDIA_CHECK_RET(CVI_VENC_SetRoiAttr(VencChn, &stRoiAttr), "CVI_VENC_SetRoiAttr");
+    printf("[MEDIA_BOOT] VENC chn=%d ROI setup done\n", VencChn);
 
     if (pstVecncChnCtx->stChnParam.u16EnType == PT_H265) {
-
+#if !CONFIG_DISABLE_VENC_H265
         MEDIA_CHECK_RET(CVI_VENC_GetH265Vui(VencChn, &stH265Vui), "CVI_VENC_GetH265Vui");
-        stH265Vui.stVuiAspectRatio.aspect_ratio_info_present_flag = CVI_H26X_ASPECT_RATIO_INFO_PRESENT_FLAG_DEFAULT;
-        if (stH265Vui.stVuiAspectRatio.aspect_ratio_info_present_flag) {
-            stH265Vui.stVuiAspectRatio.aspect_ratio_idc = CVI_H26X_ASPECT_RATIO_IDC_DEFAULT;
-            stH265Vui.stVuiAspectRatio.sar_width = CVI_H26X_SAR_WIDTH_DEFAULT;
-            stH265Vui.stVuiAspectRatio.sar_height = CVI_H26X_SAR_HEIGHT_DEFAULT;
-        }
-
-        stH265Vui.stVuiAspectRatio.overscan_info_present_flag = CVI_H26X_OVERSCAN_INFO_PRESENT_FLAG_DEFAULT;
-        if (stH265Vui.stVuiAspectRatio.overscan_info_present_flag) {
-            stH265Vui.stVuiAspectRatio.overscan_appropriate_flag = CVI_H26X_OVERSCAN_APPROPRIATE_FLAG_DEFAULT;
-        }
-
-        stH265Vui.stVuiTimeInfo.timing_info_present_flag = 1;
-        if (stH265Vui.stVuiTimeInfo.timing_info_present_flag) {
-            stH265Vui.stVuiTimeInfo.num_units_in_tick = 1;
-            //265 fps = time_scale / num_units_in_tick
-            stH265Vui.stVuiTimeInfo.time_scale = pstVecncChnCtx->stRcParam.u8DstFrameRate * 1;
-        }
-
-        stH265Vui.stVuiVideoSignal.video_signal_type_present_flag = CVI_H26X_VIDEO_SIGNAL_TYPE_PRESENT_FLAG_DEFAULT;
-        if (stH265Vui.stVuiVideoSignal.video_signal_type_present_flag) {
-            stH265Vui.stVuiVideoSignal.video_format = CVI_H26X_VIDEO_FORMAT_DEFAULT;
-            stH265Vui.stVuiVideoSignal.video_full_range_flag = CVI_H26X_VIDEO_FULL_RANGE_FLAG_DEFAULT;
-            stH265Vui.stVuiVideoSignal.colour_description_present_flag = CVI_H26X_COLOUR_DESCRIPTION_PRESENT_FLAG_DEFAULT;
-            if (stH265Vui.stVuiVideoSignal.colour_description_present_flag) {
-                stH265Vui.stVuiVideoSignal.colour_primaries = CVI_H26X_COLOUR_PRIMARIES_DEFAULT;
-                stH265Vui.stVuiVideoSignal.transfer_characteristics = CVI_H26X_TRANSFER_CHARACTERISTICS_DEFAULT;
-                stH265Vui.stVuiVideoSignal.matrix_coefficients = CVI_H26X_MATRIX_COEFFICIENTS_DEFAULT;
-            }
-        }
+        stH265Vui.stVuiTimeInfo.timing_info_present_flag = 0;
+        stH265Vui.stVuiAspectRatio.aspect_ratio_info_present_flag = 0;
+        stH265Vui.stVuiBitstreamRestric.bitstream_restriction_flag = 0;
+        stH265Vui.stVuiVideoSignal.video_signal_type_present_flag = 0;
 
         MEDIA_CHECK_RET(CVI_VENC_SetH265Vui(VencChn, &stH265Vui), "CVI_VENC_SetH265Vui");
-
+#endif
     } else if (pstVecncChnCtx->stChnParam.u16EnType == PT_H264) {
-
+#if !CONFIG_DISABLE_VENC_H264
         MEDIA_CHECK_RET(CVI_VENC_GetH264Entropy(VencChn, &stH264EntropyEnc), "CVI_VENC_GetH264Entropy");
         stH264EntropyEnc.u32EntropyEncModeI = pstVecncChnCtx->stChnParam.u8EntropyEncModeI;
         stH264EntropyEnc.u32EntropyEncModeP = pstVecncChnCtx->stChnParam.u8EntropyEncModeP;
         MEDIA_CHECK_RET(CVI_VENC_SetH264Entropy(VencChn, &stH264EntropyEnc), "CVI_VENC_SetH264Entropy");
 
         MEDIA_CHECK_RET(CVI_VENC_GetH264Vui(VencChn, &stH264Vui), "CVI_VENC_GetH264Vui");
-        stH264Vui.stVuiAspectRatio.aspect_ratio_info_present_flag = CVI_H26X_ASPECT_RATIO_INFO_PRESENT_FLAG_DEFAULT;
-        if (stH264Vui.stVuiAspectRatio.aspect_ratio_info_present_flag) {
-            stH264Vui.stVuiAspectRatio.aspect_ratio_idc = CVI_H26X_ASPECT_RATIO_IDC_DEFAULT;
-            stH264Vui.stVuiAspectRatio.sar_width = CVI_H26X_SAR_WIDTH_DEFAULT;
-            stH264Vui.stVuiAspectRatio.sar_height = CVI_H26X_SAR_HEIGHT_DEFAULT;
-        }
-
-        stH264Vui.stVuiAspectRatio.overscan_info_present_flag = CVI_H26X_OVERSCAN_INFO_PRESENT_FLAG_DEFAULT;
-        if (stH264Vui.stVuiAspectRatio.overscan_info_present_flag) {
-            stH264Vui.stVuiAspectRatio.overscan_appropriate_flag = CVI_H26X_OVERSCAN_APPROPRIATE_FLAG_DEFAULT;
-        }
-
-        stH264Vui.stVuiTimeInfo.timing_info_present_flag = 1;
-        if (stH264Vui.stVuiTimeInfo.timing_info_present_flag) {
-            stH264Vui.stVuiTimeInfo.num_units_in_tick = 1;
-            //265 fps = time_scale / num_units_in_tick
-            stH264Vui.stVuiTimeInfo.time_scale = pstVecncChnCtx->stRcParam.u8DstFrameRate * 1;
-        }
-
-        stH264Vui.stVuiVideoSignal.video_signal_type_present_flag = CVI_H26X_VIDEO_SIGNAL_TYPE_PRESENT_FLAG_DEFAULT;
-        if (stH264Vui.stVuiVideoSignal.video_signal_type_present_flag) {
-            stH264Vui.stVuiVideoSignal.video_format = CVI_H26X_VIDEO_FORMAT_DEFAULT;
-            stH264Vui.stVuiVideoSignal.video_full_range_flag = CVI_H26X_VIDEO_FULL_RANGE_FLAG_DEFAULT;
-            stH264Vui.stVuiVideoSignal.colour_description_present_flag = CVI_H26X_COLOUR_DESCRIPTION_PRESENT_FLAG_DEFAULT;
-            if (stH264Vui.stVuiVideoSignal.colour_description_present_flag) {
-                stH264Vui.stVuiVideoSignal.colour_primaries = CVI_H26X_COLOUR_PRIMARIES_DEFAULT;
-                stH264Vui.stVuiVideoSignal.transfer_characteristics = CVI_H26X_TRANSFER_CHARACTERISTICS_DEFAULT;
-                stH264Vui.stVuiVideoSignal.matrix_coefficients = CVI_H26X_MATRIX_COEFFICIENTS_DEFAULT;
-            }
-        }
+        stH264Vui.stVuiTimeInfo.timing_info_present_flag = 0;
+        stH264Vui.stVuiAspectRatio.aspect_ratio_info_present_flag = 0;
+        stH264Vui.stVuiBitstreamRestric.bitstream_restriction_flag = 0;
+        stH264Vui.stVuiVideoSignal.video_signal_type_present_flag = 0;
         MEDIA_CHECK_RET(CVI_VENC_SetH264Vui(VencChn, &stH264Vui), "CVI_VENC_SetH264Vui");
+#endif
     } else if (pstVecncChnCtx->stChnParam.u16EnType == PT_JPEG) {
         MEDIA_CHECK_RET(CVI_VENC_GetJpegParam(VencChn, &stJpegParam), "CVI_VENC_GetJpegParam");
-        stJpegParam.u32Qfactor = pstVecncChnCtx->stRcParam.s16Quality;
-        stJpegParam.u32MCUPerECS = pstVecncChnCtx->stRcParam.s16MCUPerECS;
         MEDIA_CHECK_RET(CVI_VENC_SetJpegParam(VencChn, &stJpegParam), "CVI_VENC_SetJpegParam");
     }
 
-    if(pstVecncChnCtx->stChnParam.astChn[0].enModId == CVI_ID_VPSS || pstVecncChnCtx->stChnParam.astChn[0].enModId == CVI_ID_VI ) {
-        stDestChn.enModId = pstVecncChnCtx->stChnParam.astChn[1].enModId;
-        stDestChn.s32DevId = pstVecncChnCtx->stChnParam.astChn[1].s32DevId;
-        stDestChn.s32ChnId = pstVecncChnCtx->stChnParam.astChn[1].s32ChnId;
-        stSrcChn.enModId = pstVecncChnCtx->stChnParam.astChn[0].enModId;
-        stSrcChn.s32DevId = pstVecncChnCtx->stChnParam.astChn[0].s32DevId;
-        stSrcChn.s32ChnId = pstVecncChnCtx->stChnParam.astChn[0].s32ChnId;
-        stRecvParam.s32RecvPicNum = -1;
-        if (pstVecncChnCtx->stChnParam.enBindMode) {
-            MEDIA_CHECK_RET(CVI_SYS_Bind(&stSrcChn, &stDestChn), "CVI_SYS_Bind err");
-        }
-        MEDIA_CHECK_RET(CVI_VENC_StartRecvFrame(VencChn, &stRecvParam), "CVI_VENC_StartRecvFrame");
+    if(!pstVecncChnCtx->stChnParam.bIsSBM
+       && (pstVecncChnCtx->stChnParam.u8ModId == CVI_ID_VPSS
+           || pstVecncChnCtx->stChnParam.u8ModId == CVI_ID_VI)) {
+        stDestChn.enModId = CVI_ID_VENC;
+        stDestChn.s32DevId = 0;
+        stDestChn.s32ChnId = pstVecncChnCtx->stChnParam.u8VencChn;
+        stSrcChn.enModId = pstVecncChnCtx->stChnParam.u8ModId;
+        stSrcChn.s32DevId = pstVecncChnCtx->stChnParam.u8DevId;
+        stSrcChn.s32ChnId = pstVecncChnCtx->stChnParam.u8DevChnid;
+        printf("[MEDIA_BOOT] VENC chn=%d bind begin\n", VencChn);
+        MEDIA_CHECK_RET(CVI_SYS_Bind(&stSrcChn, &stDestChn), "CVI_SYS_Bind err");
+        printf("[MEDIA_BOOT] VENC chn=%d bind done\n", VencChn);
     }
-    pstVecncChnCtx->stChnParam.bStart = CVI_TRUE;
+
+// #if !(CONFIG_USBD_UVC)
+    stRecvParam.s32RecvPicNum = -1;
+    printf("[MEDIA_BOOT] VENC chn=%d StartRecvFrame begin\n", VencChn);
+    MEDIA_CHECK_RET(CVI_VENC_StartRecvFrame(VencChn, &stRecvParam), "CVI_VENC_StartRecvFrame");
+    printf("[MEDIA_BOOT] VENC chn=%d StartRecvFrame done\n", VencChn);
+    pstVecncChnCtx->stChnParam.u8InitStatus = 1;
+// #endif
+
+    if(pstVecncChnCtx->stChnParam.bIsSBM) {
+        stDestChn.enModId = CVI_ID_VENC;
+        stDestChn.s32DevId = 0;
+        stDestChn.s32ChnId = pstVecncChnCtx->stChnParam.u8VencChn;
+        stSrcChn.enModId = pstVecncChnCtx->stChnParam.u8ModId;
+        stSrcChn.s32DevId = pstVecncChnCtx->stChnParam.u8DevId;
+        stSrcChn.s32ChnId = pstVecncChnCtx->stChnParam.u8DevChnid;
+        MEDIA_CHECK_RET(CVI_SYS_Bind(&stSrcChn, &stDestChn), "CVI_SYS_Bind err");
+    }
+
+    // pthread_t pthreadId = 0;
+    // struct sched_param param;
+    // pthread_attr_t pthread_attr;
+
+    // param.sched_priority = 35;
+    // pthread_attr_init(&pthread_attr);
+    // pthread_attr_setschedpolicy(&pthread_attr, SCHED_RR);
+    // pthread_attr_setschedparam(&pthread_attr, &param);
+    // pthread_attr_setinheritsched(&pthread_attr, PTHREAD_EXPLICIT_SCHED);
+    // // pthread_attr_setstacksize(&pthread_attr, 4096);
+    // int ret = pthread_create(&pthreadId, &pthread_attr, streamProc, (CVI_VOID *)&VencChn);
+    // if (ret != 0) {
+    //     printf("[Chn %d]pthread_create failed, ret %d\n", VencChn, ret);
+    //     return ret;
+    // }
 
     return CVI_SUCCESS;
 }
 
-int MEDAI_VIDEO_VencChnDeinit(PARAM_VENC_CFG_S *pstVencCfg, int VencChn)
+int MEDIA_VIDEO_VencChnDeinit(PARAM_VENC_CFG_S *pstVencCfg, int VencChn)
 {
     MMF_CHN_S stSrcChn;
     MMF_CHN_S stDestChn;
@@ -1468,39 +1800,48 @@ int MEDAI_VIDEO_VencChnDeinit(PARAM_VENC_CFG_S *pstVencCfg, int VencChn)
     if (VencChn >= pstVencCfg->s32VencChnCnt) {
         return CVI_FAILURE;
     }
-
+    if(pstVencCfg->s32VencChnCnt == 0) {
+        return CVI_SUCCESS;
+    }
     pstVecncChnCtx = &pstVencCfg->pstVencChnCfg[VencChn];
-    if(pstVecncChnCtx->stChnParam.astChn[0].enModId == CVI_ID_VPSS || pstVecncChnCtx->stChnParam.astChn[0].enModId == CVI_ID_VI ) {
-        stDestChn.enModId = pstVecncChnCtx->stChnParam.astChn[1].enModId;
-        stDestChn.s32DevId = pstVecncChnCtx->stChnParam.astChn[1].s32DevId;
-        stDestChn.s32ChnId = pstVecncChnCtx->stChnParam.astChn[1].s32ChnId;
-        stSrcChn.enModId = pstVecncChnCtx->stChnParam.astChn[0].enModId;
-        stSrcChn.s32DevId = pstVecncChnCtx->stChnParam.astChn[0].s32DevId;
-        stSrcChn.s32ChnId = pstVecncChnCtx->stChnParam.astChn[0].s32ChnId;
+    if(pstVecncChnCtx->stChnParam.u8ModId == CVI_ID_VPSS || pstVecncChnCtx->stChnParam.u8ModId == CVI_ID_VI ) {
+        stDestChn.enModId = CVI_ID_VENC;
+        stDestChn.s32DevId = 0;
+        stDestChn.s32ChnId = pstVecncChnCtx->stChnParam.u8VencChn;
+        stSrcChn.enModId = pstVecncChnCtx->stChnParam.u8ModId;
+        stSrcChn.s32DevId = pstVecncChnCtx->stChnParam.u8DevId;
+        stSrcChn.s32ChnId = pstVecncChnCtx->stChnParam.u8DevChnid;
         MEDIA_CHECK_RET(CVI_SYS_UnBind(&stSrcChn, &stDestChn), "CVI_SYS_UnBind err");
     }
-
+    pstVecncChnCtx->stChnParam.u8InitStatus = 0;
+    while(pstVecncChnCtx->stChnParam.u8RunStatus == 1) {
+        usleep(1*1000);
+    }
     MEDIA_CHECK_RET(CVI_VENC_StopRecvFrame(pstVecncChnCtx->stChnParam.u8VencChn), "CVI_VENC_StopRecvFrame");
 
     MEDIA_CHECK_RET(CVI_VENC_ResetChn(pstVecncChnCtx->stChnParam.u8VencChn), "CVI_VENC_ResetChn");
 
     MEDIA_CHECK_RET(CVI_VENC_DestroyChn(pstVecncChnCtx->stChnParam.u8VencChn), "CVI_VENC_DestroyChn");
-    pstVecncChnCtx->stChnParam.bStart = CVI_FALSE;
     return CVI_SUCCESS;
 }
 
 int MEDIA_VIDEO_VencInit(PARAM_VENC_CFG_S *pstVencCfg)
 {
     if(!pstVencCfg) {
-        MEDIABUG_PRINTF("********MEDIA_VIDEO_VencInit pstVencCfg NULL err \n");
         return CVI_FAILURE;
     }
     for(int i = 0 ; i < pstVencCfg->s32VencChnCnt; i++) {
-        if(MEDIA_VIDEO_VencChnInit(pstVencCfg,i) != CVI_SUCCESS) {
+        printf("[MEDIA_BOOT] VENC chn=%d init begin\n", i);
+        int ret = MEDIA_VIDEO_VencChnInit(pstVencCfg,i);
+        printf("[MEDIA_BOOT] VENC chn=%d init returned %d\n", i, ret);
+        if (ret == MEDIA_VIDEO_RET_DEFER) {
+            MEDIABUG_PRINTF("MEDIA_VIDEO_VencChnInit %d defer (VPSS not ready)\n", i);
+        } else if (ret != CVI_SUCCESS) {
             MEDIABUG_PRINTF("MEDIA_VIDEO_VencChnInit %d err \n",i);
         }
     }
     g_pstVencCfg = pstVencCfg;
+    _MEDIA_VIDEO_StartVencStreamDump(pstVencCfg);
     return CVI_SUCCESS;
 }
 
@@ -1509,6 +1850,9 @@ static int _MEDIA_VIDEO_VencInit()
 #if (CONFIG_APP_VENC_SUPPORT == 0)
     return CVI_SUCCESS;
 #endif
+    if (g_pstVencCfg != NULL) {
+        return CVI_SUCCESS;
+    }
     PARAM_VENC_CFG_S *pstVencCfg = PARAM_getVencCtx();
     return MEDIA_VIDEO_VencInit(pstVencCfg);
 }
@@ -1518,8 +1862,9 @@ int MEDIA_VIDEO_VencDeInit(PARAM_VENC_CFG_S *pstVencCfg)
     if(!pstVencCfg) {
         return CVI_FAILURE;
     }
+    _MEDIA_VIDEO_StopVencStreamDump();
     for(int i = 0 ; i < pstVencCfg->s32VencChnCnt; i++) {
-        MEDAI_VIDEO_VencChnDeinit(pstVencCfg,i);
+        MEDIA_VIDEO_VencChnDeinit(pstVencCfg,i);
     }
     g_pstVencCfg = NULL;
     return CVI_SUCCESS;
@@ -1548,13 +1893,14 @@ int MEDIA_VIDEO_VencGetStream(int VencChn,VENC_STREAM_S *pstStreamFrame,unsigned
     if (VencChn >= pstVencCfg->s32VencChnCnt) {
         return CVI_FAILURE;
     }
-    if(pstVencCfg->pstVencChnCfg[VencChn].stChnParam.bStart == CVI_FALSE) {
+    if(pstVencCfg->pstVencChnCfg[VencChn].stChnParam.u8InitStatus == 0) {
         return CVI_FAILURE;
     }
     pstVecncChnCtx = &pstVencCfg->pstVencChnCfg[VencChn];
+    pstVecncChnCtx->stChnParam.u8RunStatus = 1;
 
-    if(pstVecncChnCtx->stChnParam.astChn[0].enModId != CVI_ID_VPSS && pstVecncChnCtx->stChnParam.astChn[0].enModId != CVI_ID_VI ) {
-        MEDIA_CHECK_RET(CVI_VPSS_GetChnFrame(pstVecncChnCtx->stChnParam.astChn[0].s32DevId, pstVecncChnCtx->stChnParam.astChn[0].s32ChnId, &stSrcFrame, 2000), "CVI_VPSS_GetChnFrame");
+    if(pstVecncChnCtx->stChnParam.u8ModId != CVI_ID_VPSS && pstVecncChnCtx->stChnParam.u8ModId != CVI_ID_VI ) {
+        MEDIA_CHECK_RET(CVI_VPSS_GetChnFrame(pstVecncChnCtx->stChnParam.u8DevId, pstVecncChnCtx->stChnParam.u8DevChnid, &stSrcFrame, 2000), "CVI_VPSS_GetChnFrame");
         s32ret = CVI_VENC_SendFrame(VencChn, &stSrcFrame, 2000);
         if(s32ret != CVI_SUCCESS) {
             MEDIABUG_PRINTF("%d CVI_VENC_SendFrame err \n",VencChn);
@@ -1566,25 +1912,18 @@ int MEDIA_VIDEO_VencGetStream(int VencChn,VENC_STREAM_S *pstStreamFrame,unsigned
         s32ret = CVI_FAILURE;
         goto EXIT;
     }
-    pstStreamFrame->pstPack = malloc(sizeof(VENC_PACK_S) * stStatus.u32CurPacks);
-    if (pstStreamFrame->pstPack == NULL) {
-        MEDIABUG_PRINTF("stStream.pstPack, malloc memory failed\n");
-        s32ret = CVI_FAILURE;
-        goto EXIT;
-    }
-
+    /* The AliOS VENC driver allocates pstPack inside GetStream(). */
+    pstStreamFrame->pstPack = NULL;
     s32ret = CVI_VENC_GetStream(VencChn, pstStreamFrame, blocktimeMs);
     if (s32ret != CVI_SUCCESS) {
         MEDIABUG_PRINTF("CVI_VENC_GetStream ret=0x%x\n", s32ret);
-        if(pstStreamFrame->pstPack) {
-            free(pstStreamFrame->pstPack);
-            pstStreamFrame->pstPack = NULL;
-        }
+        pstStreamFrame->pstPack = NULL;
     }
 EXIT:
-    if(pstVecncChnCtx->stChnParam.astChn[0].enModId != CVI_ID_VPSS && pstVecncChnCtx->stChnParam.astChn[0].enModId != CVI_ID_VI ) {
-        MEDIA_CHECK_RET(CVI_VPSS_ReleaseChnFrame(pstVecncChnCtx->stChnParam.astChn[0].s32DevId, pstVecncChnCtx->stChnParam.astChn[0].s32ChnId, &stSrcFrame), "CVI_VPSS_ReleaseChnFrame");
+    if(pstVecncChnCtx->stChnParam.u8ModId != CVI_ID_VPSS && pstVecncChnCtx->stChnParam.u8ModId != CVI_ID_VI ) {
+        MEDIA_CHECK_RET(CVI_VPSS_ReleaseChnFrame(pstVecncChnCtx->stChnParam.u8DevId, pstVecncChnCtx->stChnParam.u8DevChnid, &stSrcFrame), "CVI_VPSS_ReleaseChnFrame");
     }
+    pstVecncChnCtx->stChnParam.u8RunStatus = 0;
     return s32ret;
 }
 
@@ -1599,391 +1938,627 @@ int MEDIA_VIDEO_VencReleaseStream(int VencChn,VENC_STREAM_S *pstStreamFrame)
     if (VencChn >= pstVencCfg->s32VencChnCnt ) {
         return CVI_FAILURE;
     }
-    if(pstVencCfg->pstVencChnCfg[VencChn].stChnParam.bStart == CVI_FALSE) {
+    if(pstVencCfg->pstVencChnCfg[VencChn].stChnParam.u8InitStatus == 0) {
         return CVI_FAILURE;
     }
     s32ret = CVI_VENC_ReleaseStream(VencChn, pstStreamFrame);
-    if (pstStreamFrame->pstPack != NULL) {
-        free(pstStreamFrame->pstPack);
-        pstStreamFrame->pstPack = NULL;
-    }
+    free(pstStreamFrame->pstPack);
+    pstStreamFrame->pstPack = NULL;
     return s32ret;
 }
 
-int MEDIA_VIDEO_VencRequstIDR(int VencChn)
+static int _MEDIA_VIDEO_OpenVencDumpFile(VENC_CHN chn, PAYLOAD_TYPE_E type)
 {
-    return CVI_VENC_RequestIDR(VencChn,0);
+    char path[64];
+    const char *suffix = ".bin";
+
+    if (type == PT_H264)
+        suffix = ".h264";
+    else if (type == PT_H265)
+        suffix = ".h265";
+    else if (type == PT_JPEG || type == PT_MJPEG)
+        suffix = ".jpg";
+
+    (void)aos_mkdir("/mnt/sd/venc");
+    snprintf(path, sizeof(path), "/mnt/sd/venc/venc_chn%d%s", chn, suffix);
+    return aos_open(path, O_CREAT | O_TRUNC | O_RDWR);
 }
 
-#if CONFIG_DUALOS_NO_CROP
-#if (CONFIG_RTOS_INIT_MEDIA == 1)
-void efuse_fastboot()
+static int _MEDIA_VIDEO_WriteVencDump(int fd, const VENC_STREAM_S *stream)
 {
-    csi_efuse_t efuse = {0};
-    csi_efuse_init(&efuse, 0);
-    int ret = CVI_EFUSE_EnableFastBoot();
-    if (ret == CVI_SUCCESS) {
-        printf("fast boot enable\n");
-    }else {
-        printf("CVI_EFUSE_EnableFastBoot ret=%d\n", ret);
-    }
+    CVI_U32 i;
 
-    ret = CVI_EFUSE_IsFastBootEnabled();
-    if (ret == CVI_SUCCESS) {
-        printf("fast boot enable\n");
-    }
-    else {
-        printf("CVI_EFUSE_IsFastBootEnabled ret=%d\n", ret);
-    }
+    if (fd < 0)
+        return CVI_SUCCESS;
 
-    csi_efuse_uninit(&efuse);
-}
-#endif
-#endif //#if CONFIG_DUALOS_NO_CROP
+    for (i = 0; i < stream->u32PackCount; i++) {
+        const VENC_PACK_S *pack = &stream->pstPack[i];
+        const CVI_U8 *data;
+        size_t remaining;
 
+        if (pack->u32Offset > pack->u32Len ||
+            (pack->u32Len > pack->u32Offset && !pack->pu8Addr))
+            return CVI_FAILURE;
 
-int MEDIA_VIDEO_Init(CVI_BOOL isRawReplayMode)
-{
-    PARAM_MODULE_CFG_S * pstModuleCtx = PARAM_getModuleCtx();
+        remaining = pack->u32Len - pack->u32Offset;
+        data = remaining ? pack->pu8Addr + pack->u32Offset : NULL;
+        if (remaining && CVI_SYS_IonInvalidateCache(pack->u64PhyAddr,
+                pack->pu8Addr, pack->u32Len) != CVI_SUCCESS)
+            return CVI_FAILURE;
 
-    if (pstModuleCtx == NULL) {
-        MEDIABUG_PRINTF("pstModuleCtx null err\n");
-        return CVI_FAILURE;
-    }
+        while (remaining) {
+            ssize_t written = aos_write(fd, data, remaining);
 
-    if (isRawReplayMode) {
-        PARAM_Reinit_RawReplay();
-    }
-
-    //calling sys init after deinit when raw replay
-    if (!isRawReplayMode && pstModuleCtx->alios_sys_mode) {
-        MEDIA_CHECK_RET(_MEDIA_VIDEO_SysVbInit(),"MEDIA_VIDEO_SysVbInit failed");
-    }
-
-    if (pstModuleCtx->alios_venc_mode) {
-        MEDIA_CHECK_RET(_MEDIA_VIDEO_VencInit(),"MEDIA_VIDEO_VencInit failed");
-    }
-
-    if (pstModuleCtx->alios_vpss_mode) {
-        MEDIA_CHECK_RET(_MEDIA_VIDEO_VpssInit(),"MEDIA_VIDEO_VpssInit failed");
-    }
-
-    if (pstModuleCtx->alios_vi_mode) {
-        MEDIA_CHECK_RET(_MEDIA_VIDEO_ViInit(),"MEDIA_VIDEO_ViInit failed");
-    }
-
-#if (!defined(CONFIG_SUPPORT_VO) || (CONFIG_SUPPORT_VO))
-    if (!isRawReplayMode && pstModuleCtx->alios_vo_mode) {
-        MEDIA_CHECK_RET(_MEDIA_VIDEO_VoInit(),"MEDIA_VIDEO_VoInit failed");
-    }
-#endif
-
-#if (CONFIG_APP_AI_SUPPORT == 1)
-    if (!isRawReplayMode) {
-        APP_AiStart();
-    }
-#endif
-
-#if (CONFIG_RTOS_INIT_MEDIA == 1)
-    //efuse_fastboot();
-#endif
-    return CVI_SUCCESS;
-}
-
-int MEDIA_VIDEO_Deinit(CVI_BOOL isRawReplayMode)
-{
-    PARAM_MODULE_CFG_S * pstModuleCtx = PARAM_getModuleCtx();
-
-    if (pstModuleCtx == NULL) {
-        MEDIABUG_PRINTF("pstModuleCtx null err\n");
-        return CVI_FAILURE;
-    }
-
-#if (CONFIG_APP_AI_SUPPORT == 1)
-    APP_AiStop();
-#endif
-
-    if (pstModuleCtx->alios_venc_mode) {
-        MEDIA_CHECK_RET(_MEDIA_VIDEO_VencDeInit(),"MEDIA_VIDEO_VencDeInit failed");
-    }
-
-#if (!defined(CONFIG_SUPPORT_VO) || (CONFIG_SUPPORT_VO))
-    if (pstModuleCtx->alios_vo_mode) {
-        MEDIA_CHECK_RET(_MEDIA_VIDEO_VoDeinit(),"MEDIA_VIDEO_VoDeinit failed");
-    }
-#endif
-
-    if (pstModuleCtx->alios_vpss_mode) {
-        MEDIA_CHECK_RET(_MEDIA_VIDEO_VpssDeinit(),"MEDIA_VIDEO_VpssDeinit failed");
-    }
-
-    if (pstModuleCtx->alios_vi_mode) {
-        MEDIA_CHECK_RET(_MEDIA_VIDEO_ViDeInit(),"MEDIA_VIDEO_ViDeInit failed");
-    }
-
-    if (pstModuleCtx->alios_sys_mode) {
-        MEDIA_CHECK_RET(MEDIA_VIDEO_SysVbDeinit(),"MEDIA_VIDEO_SysVbDeinit failed");
-    }
-
-    if (isRawReplayMode) {//calling sys init after deinit for that mallocing vb for raw
-        PARAM_Reinit_RawReplay();
-        if (pstModuleCtx->alios_sys_mode) {
-            MEDIA_CHECK_RET(_MEDIA_VIDEO_SysVbInit(),"MEDIA_VIDEO_SysVbInit failed");
+            if (written <= 0 || (size_t)written > remaining)
+                return CVI_FAILURE;
+            data += (size_t)written;
+            remaining -= (size_t)written;
         }
     }
 
     return CVI_SUCCESS;
 }
 
-void testMedia_video_Deinit(int32_t argc, char **argv)
+static void *_MEDIA_VIDEO_VencStreamDump(void *arg)
 {
-    MEDIA_VIDEO_Deinit(0);
-}
+    struct venc_stream_dump_ctx *ctx = arg;
+    VENC_CHN_ATTR_S attr = {0};
+    VENC_CHN_STATUS_S status = {0};
+    VENC_STREAM_S stream = {0};
+    unsigned int retry = 0;
+    unsigned int sync_count = 0;
+    int fd = -1;
+    char task_name[24];
 
-void testMedia_video_init(int32_t argc, char **argv)
-{
-    MEDIA_VIDEO_Init(0);
-}
-
-void testMedia_switch_pipeline(int32_t argc, char **argv)
-{
-    if(argc < 2) {
-        printf("please input 0/1 chose RGB or IR\n");
-        printf("testMedia_switch_pipeline 0/1 \n");
-        return ;
+    snprintf(task_name, sizeof(task_name), "venc_dump_%d", ctx->chn);
+    (void)prctl(PR_SET_NAME, task_name);
+    if (CVI_VENC_GetChnAttr(ctx->chn, &attr) != CVI_SUCCESS) {
+        printf("[VENC_STREAM] chn=%d get attr failed\n", ctx->chn);
+        return NULL;
     }
-    if(atoi(argv[1]) == 0 || atoi(argv[1]) == 1)
-        PARAM_setPipeline(atoi(argv[1]));
+
+    printf("[VENC_STREAM] chn=%d type=%d output=/mnt/sd/venc/venc_chn%d\n",
+        ctx->chn, attr.stVencAttr.enType, ctx->chn);
+    while (!ctx->stop) {
+        if (fd < 0 && retry == 0) {
+            fd = _MEDIA_VIDEO_OpenVencDumpFile(ctx->chn,
+                attr.stVencAttr.enType);
+            if (fd < 0)
+                printf("[VENC_STREAM] chn=%d SD output unavailable; draining only\n",
+                    ctx->chn);
+        }
+        if (fd < 0)
+            retry = (retry + 1) % 100;
+        else
+            retry = 0;
+
+        if (CVI_VENC_QueryStatus(ctx->chn, &status) != CVI_SUCCESS ||
+            status.u32LeftStreamFrames == 0) {
+            usleep(10 * 1000);
+            continue;
+        }
+
+        stream.pstPack = NULL;
+        if (CVI_VENC_GetStream(ctx->chn, &stream, 200) != CVI_SUCCESS) {
+            stream.pstPack = NULL;
+            usleep(10 * 1000);
+            continue;
+        }
+
+        if (_MEDIA_VIDEO_WriteVencDump(fd, &stream) != CVI_SUCCESS) {
+            printf("[VENC_STREAM] chn=%d output write/cache invalidate failed\n",
+                ctx->chn);
+            if (fd >= 0)
+                (void)aos_close(fd);
+            fd = -1;
+            retry = 0;
+        } else if (fd >= 0 && ++sync_count >= 30) {
+            if (aos_sync(fd) != 0) {
+                printf("[VENC_STREAM] chn=%d sync failed\n", ctx->chn);
+                (void)aos_close(fd);
+                fd = -1;
+                retry = 0;
+            }
+            sync_count = 0;
+        }
+
+        if (CVI_VENC_ReleaseStream(ctx->chn, &stream) != CVI_SUCCESS)
+            printf("[VENC_STREAM] chn=%d ReleaseStream failed\n", ctx->chn);
+        free(stream.pstPack);
+        stream.pstPack = NULL;
+    }
+
+    if (fd >= 0) {
+        (void)aos_sync(fd);
+        (void)aos_close(fd);
+    }
+    return NULL;
 }
 
-#if (CONFIG_CV184X_SLT)
-CVI_VOID GetChromaSizeShiftFactor(PIXEL_FORMAT_E enPixelFormat,
-								  CVI_S32 *w_shift, CVI_S32 *h_shift, CVI_S32 *s32PixelSize, CVI_U32 *u32Planar)
+static void _MEDIA_VIDEO_StartVencStreamDump(PARAM_VENC_CFG_S *cfg)
 {
-	switch (enPixelFormat)
-	{
-	case PIXEL_FORMAT_YUV_PLANAR_420:
-		*w_shift = 1;
-		*h_shift = 1;
-		*s32PixelSize = 1;
-		*u32Planar = 3;
-		break;
-	case PIXEL_FORMAT_YUV_PLANAR_422:
-		*w_shift = 1;
-		*h_shift = 0;
-		*s32PixelSize = 1;
-		*u32Planar = 3;
-		break;
-	case PIXEL_FORMAT_YUV_PLANAR_444:
-	case PIXEL_FORMAT_RGB_888_PLANAR:
-	case PIXEL_FORMAT_BGR_888_PLANAR:
-	case PIXEL_FORMAT_HSV_888_PLANAR:
-	case PIXEL_FORMAT_INT8_C3_PLANAR:
-	case PIXEL_FORMAT_UINT8_C3_PLANAR:
-		*w_shift = 0;
-		*h_shift = 0;
-		*s32PixelSize = 1;
-		*u32Planar = 3;
-		break;
-	case PIXEL_FORMAT_RGB_888:
-	case PIXEL_FORMAT_BGR_888:
-	case PIXEL_FORMAT_HSV_888:
-		*w_shift = 31;
-		*h_shift = 31;
-		*s32PixelSize = 3;
-		*u32Planar = 1;
-		break;
-	case PIXEL_FORMAT_NV12:
-	case PIXEL_FORMAT_NV21:
-		*w_shift = 0;
-		*h_shift = 1;
-		*s32PixelSize = 1;
-		*u32Planar = 2;
-		break;
-	case PIXEL_FORMAT_NV16:
-	case PIXEL_FORMAT_NV61:
-		*w_shift = 0;
-		*h_shift = 0;
-		*s32PixelSize = 1;
-		*u32Planar = 2;
-		break;
-	case PIXEL_FORMAT_YUYV:
-	case PIXEL_FORMAT_UYVY:
-	case PIXEL_FORMAT_YVYU:
-	case PIXEL_FORMAT_VYUY:
-		*w_shift = 31;
-		*h_shift = 31;
-		*s32PixelSize = 2;
-		*u32Planar = 1;
-		break;
-	case PIXEL_FORMAT_YUV_400: // no chroma
-		*w_shift = 31;
-		*h_shift = 31;
-		*s32PixelSize = 1;
-		*u32Planar = 1;
-		break;
-	case PIXEL_FORMAT_FP32_C3_PLANAR:
-		*w_shift = 0;
-		*h_shift = 0;
-		*s32PixelSize = 4;
-		*u32Planar = 3;
-		break;
-	case PIXEL_FORMAT_FP16_C3_PLANAR:
-	case PIXEL_FORMAT_BF16_C3_PLANAR:
-		*w_shift = 0;
-		*h_shift = 0;
-		*s32PixelSize = 2;
-		*u32Planar = 3;
-		break;
-	default:
-		*w_shift = 31;
-		*h_shift = 31;
-		*s32PixelSize = 1;
-		*u32Planar = 1;
-		break;
-	}
+    pthread_attr_t attr;
+    int i;
+
+    if (!cfg || !cfg->pstVencChnCfg)
+        return;
+    (void)pthread_attr_init(&attr);
+    (void)pthread_attr_setstacksize(&attr, 8192);
+    for (i = 0; i < cfg->s32VencChnCnt && i < VENC_MAX_CHN_NUM; i++) {
+        struct venc_stream_dump_ctx *ctx = &g_vencStreamDump[i];
+
+        if (!cfg->pstVencChnCfg[i].stChnParam.u8InitStatus || ctx->started)
+            continue;
+        ctx->chn = cfg->pstVencChnCfg[i].stChnParam.u8VencChn;
+        ctx->stop = 0;
+        if (pthread_create(&ctx->thread, &attr,
+                _MEDIA_VIDEO_VencStreamDump, ctx) != 0) {
+            printf("[VENC_STREAM] chn=%d worker create failed\n", ctx->chn);
+            continue;
+        }
+        ctx->started = 1;
+    }
+    (void)pthread_attr_destroy(&attr);
 }
 
-#define RTC_SRAM_ADDR (char *)0x05200000
-#define RTC_SRAM_SIZE 0x6000
-
-int MEDIA_VIO_VCODEC_SLT(CVI_S32 frmNum)
+static void _MEDIA_VIDEO_StopVencStreamDump(void)
 {
-	CVI_S32 s32Ret = CVI_SUCCESS;
-	CVI_S32 c_w_shift, c_h_shift; // chroma width/height shift
-	CVI_S32 s32PixelSize;
-	CVI_U32 i, u32Planar;
-	CVI_U8 *w_ptr;
-	CVI_U32 image_size = 0;
-	CVI_S32 plane_offset = 0;
-	CVI_VOID *vir_addr = NULL;
-	VIDEO_FRAME_S *pstVFrame = NULL;
+    int i;
 
-	do {
-		VIDEO_FRAME_INFO_S stVideoFrame;
-		VENC_STREAM_S stStreamFrame;
+    for (i = 0; i < VENC_MAX_CHN_NUM; i++) {
+        struct venc_stream_dump_ctx *ctx = &g_vencStreamDump[i];
 
-		MEDIA_CHECK_RET(CVI_VPSS_GetChnFrame(0, 0, &stVideoFrame, 1000), "CVI_VPSS_GetChnFrame failed");
+        if (!ctx->started)
+            continue;
+        ctx->stop = 1;
+        (void)pthread_join(ctx->thread, NULL);
+        ctx->started = 0;
+    }
+}
 
-		pstVFrame = &stVideoFrame.stVFrame;
-		MD5_CTX md5_ctx;
-		CVI_U8 checksum[MD5_DIGEST_LENGTH];
-		CVI_CHAR checksum_buf[MD5_DIGEST_LENGTH * 2 + 1];
+int MEDIA_VIDEO_VencRequstIDR(int VencChn)
+{
+    return CVI_VENC_RequestIDR(VencChn,0);
+}
+#endif /* (CONFIG_APP_VENC_SUPPORT) */
 
-		MD5_Init(&md5_ctx);
+#if CONFIG_BOOT_FREQ_HIGHER
+void efuse_bootFreqHigher()
+{
+    int ret = CVI_EFUSE_IsBootFreqHigher();
 
-		image_size = pstVFrame->u32Length[0] + pstVFrame->u32Length[1] + pstVFrame->u32Length[2];
-		vir_addr = CVI_SYS_Mmap(pstVFrame->u64PhyAddr[0], image_size);
-		CVI_SYS_IonInvalidateCache(pstVFrame->u64PhyAddr[0], vir_addr, image_size);
+    if (ret == CVI_SUCCESS) {
+        printf("Boot freq higher\n");
+        return;
+    }
 
-		for (i = 0; i < 3; i++) {
-			if (pstVFrame->u32Length[i] == 0)
-				continue;
-			pstVFrame->pu8VirAddr[i] = vir_addr + plane_offset;
-			plane_offset += pstVFrame->u32Length[i];
-		}
+    ret = CVI_EFUSE_BootFreqHigher();
+    if (ret != CVI_SUCCESS) {
+        printf("CVI_EFUSE_BootFreqHigher ret=%d\n", ret);
+        return;
+    }
 
-		GetChromaSizeShiftFactor(pstVFrame->enPixelFormat, &c_w_shift,
-								 &c_h_shift, &s32PixelSize, &u32Planar);
-
-		// Compare Y
-		w_ptr = pstVFrame->pu8VirAddr[0];
-		for (i = 0; i < pstVFrame->u32Height; i++) {
-			MD5_Update(&md5_ctx, w_ptr + i * pstVFrame->u32Stride[0],
-					   s32PixelSize * pstVFrame->u32Width);
-		}
-		// Compare U
-		if (u32Planar >= 2) {
-			w_ptr = pstVFrame->pu8VirAddr[1];
-			for (i = 0; i < (pstVFrame->u32Height >> c_h_shift); i++) {
-				MD5_Update(&md5_ctx, w_ptr + i * pstVFrame->u32Stride[1],
-						   s32PixelSize * (pstVFrame->u32Width >> c_w_shift));
-			}
-		}
-		// Compare V
-		if (u32Planar >= 3) {
-			w_ptr = pstVFrame->pu8VirAddr[2];
-			for (i = 0; i < (pstVFrame->u32Height >> c_h_shift); i++) {
-				MD5_Update(&md5_ctx, w_ptr + i * pstVFrame->u32Stride[2],
-						   s32PixelSize * (pstVFrame->u32Width >> c_w_shift));
-			}
-		}
-
-		MD5_Final(checksum, &md5_ctx);
-		CVI_SYS_Munmap(vir_addr, image_size);
-
-		for (int i = 0, j = 0; i < MD5_DIGEST_LENGTH; i++, j += 2) {
-			sprintf(checksum_buf + j, "%02x", checksum[i]);
-		}
-		checksum_buf[MD5_DIGEST_LENGTH * 2] = 0;
-
-		printf("TimeRef[%d] MD5:%s \n", pstVFrame->u32TimeRef, checksum_buf);
-		s32Ret = strcmp(checksum_buf, "42fe6d6d8dffdeb2fd047c0d2b32f796");
-		if (s32Ret != CVI_SUCCESS) {
-			printf("[error]MD5:%s is not correct\n", checksum_buf);
-		} else {
-			memcpy(RTC_SRAM_ADDR, "Vpss MD5 ok\n", 13);
-		}
-
-		s32Ret = CVI_VENC_SendFrame(0, &stVideoFrame, 1000);
-		if (s32Ret != CVI_SUCCESS) {
-			printf("CVI_VENC_SendFrame fail\n");
-			CVI_VPSS_ReleaseChnFrame(0, 0, &stVideoFrame);
-			return CVI_FAILURE;
-		}
-
-		// process venc
-		stStreamFrame.pstPack = malloc(sizeof(VENC_PACK_S) * 8);
-		if (stStreamFrame.pstPack == NULL) {
-			MEDIABUG_PRINTF("stStream.pstPack, malloc memory failed\n");
-		}
-		s32Ret = CVI_VENC_GetStream(0, &stStreamFrame, 1000);
-		if (s32Ret != CVI_SUCCESS) {
-			if (stStreamFrame.pstPack) {
-				free(stStreamFrame.pstPack);
-				stStreamFrame.pstPack = NULL;
-			}
-			printf("CVI_VENC_GetStream fail\n");
-			CVI_VPSS_ReleaseChnFrame(0, 0, &stVideoFrame);
-			return CVI_FAILURE;
-		} else {
-			CVI_U32 total_len = 0;
-			MD5_CTX *pstOutMd5 = NULL;
-			pstOutMd5 = malloc(sizeof(MD5_CTX));
-			MD5_Init(pstOutMd5);
-			for (int i = 0; i < stStreamFrame.u32PackCount; i++) {
-				MD5_Update(pstOutMd5, (void *)stStreamFrame.pstPack[i].u64PhyAddr, stStreamFrame.pstPack[i].u32Len);
-				total_len += stStreamFrame.pstPack[i].u32Len;
-			}
-			printf("packcount:%d total len:%d\n", stStreamFrame.u32PackCount, total_len);
-			MD5_Final(checksum, pstOutMd5);
-			free(pstOutMd5);
-			for (int i = 0, j = 0; i < MD5_DIGEST_LENGTH; i++, j += 2)
-				sprintf(checksum_buf + j, "%02x", checksum[i]);
-			checksum_buf[MD5_DIGEST_LENGTH * 2] = 0;
-			printf("MD5 Venc:%s \n", checksum_buf);
-			s32Ret = strcmp(checksum_buf, "a36d3e86c141ccffe9974fd788db414a");
-			if (s32Ret != CVI_SUCCESS) {
-				printf("[error]MD5:%s is not correct\n", checksum_buf);
-			} else {
-				memcpy(RTC_SRAM_ADDR + 13, "Venc MD5 ok\n", 13);
-			}
-		}
-		CVI_VPSS_ReleaseChnFrame(0, 0, &stVideoFrame);
-
-		free(stStreamFrame.pstPack);
-		stStreamFrame.pstPack = NULL;
-
-		if (frmNum != 11111)
-			frmNum--;
-	} while ((frmNum > 0));
-
-	pstVFrame = NULL;
-
-	return s32Ret;
+    printf("Boot freq higher\n");
 }
 #endif
 
-ALIOS_CLI_CMD_REGISTER(testMedia_video_init, testMedia_video_init, testMedia_video_init);
+__attribute__((weak)) int MISC_WaitVideoStep1()
+{
+	printf("weak %s\n", __FUNCTION__);
+	return 0;
+}
+static int _MEDIA_VIDEO_Step1Init()
+{
+    if(g_mediaVideoRunStatus == 1) {
+        printf("Media_Video_Init please deinit and try again \n");
+        return 0;
+    }
+    printf("[MEDIA_BOOT] step1 begin\n");
+    MEDIA_CHECK_RET(_MEDIA_VIDEO_SysVbInit(),"MEDIA_VIDEO_SysVbInit failed");
+    printf("[MEDIA_BOOT] SysVb stage done\n");
+    MEDIA_CHECK_RET(_MEDIA_VIDEO_ViInit(),"MEDIA_VIDEO_ViInit failed");
+    printf("[MEDIA_BOOT] VI stage done\n");
+    MEDIA_CHECK_RET(_MEDIA_VIDEO_VpssInit(),"MEDIA_VIDEO_VpssInit failed");
+    printf("[MEDIA_BOOT] VPSS stage done\n");
+#if CONFIG_APP_VENC_SUPPORT
+	MEDIA_CHECK_RET(_MEDIA_VIDEO_VencInit(),"MEDIA_VIDEO_VencInit failed");
+    printf("[MEDIA_BOOT] VENC stage done\n");
+#endif
+
+#if CONFIG_APP_DUMP_FRAME
+    PARAM_SYS_CFG_S *pstSysCtx = PARAM_GET_SYS_CFG();
+    MMF_CHN_S stChn = {
+        .s32DevId = 0,
+        .s32ChnId = 0,
+        .enModId = CVI_ID_VI,
+    };
+    if (pstSysCtx->stVIVPSSMode.aenMode[0] == VI_OFFLINE_VPSS_ONLINE) {
+        stChn.enModId = CVI_ID_VPSS;
+    }
+    dumpFrame(&stChn, 1);
+#endif
+    printf("[MEDIA_BOOT] step1 done\n");
+    return CVI_SUCCESS;
+}
+
+static int _MEDIA_VIDEO_Step2Init()
+{
+    if(g_mediaVideoRunStatus == 1) {
+        printf("Media_Video_Init please deinit and try again \n");
+        return 0;
+    }
+
+    MEDIA_CHECK_RET(_MEDIA_VIDEO_VoInit(),"MEDIA_VIDEO_VoInit failed");
+#if (CONFIG_APP_GUI_SUPPORT == 1)
+    GUI_Display_Start();
+#endif
+
+#if (CONFIG_APP_AI_SUPPORT == 1)
+    APP_AiStart();
+#endif
+#if CONFIG_BOOT_FREQ_HIGHER
+    efuse_bootFreqHigher();
+#endif
+    g_mediaVideoRunStatus = 1;
+
+    // extern void vr_init();
+    // vr_init();
+
+    return CVI_SUCCESS;
+}
+
+int MEDIA_Pipeline_Start(void)
+{
+	MEDIA_CHECK_RET(_MEDIA_VIDEO_SysVbInit(),"_MEDIA_VIDEO_SysVbInit failed");
+	MEDIA_CHECK_RET(_MEDIA_VIDEO_ViInit(),"_MEDIA_VIDEO_ViInit failed");
+	MEDIA_CHECK_RET(_MEDIA_VIDEO_VpssInit(),"MEDIA_VIDEO_VpssInit failed");
+#if CONFIG_APP_VENC_SUPPORT
+	MEDIA_CHECK_RET(_MEDIA_VIDEO_VencInit(),"MEDIA_VIDEO_VencInit failed");
+#endif
+
+	return CVI_SUCCESS;
+}
+
+int MEDIA_VIDEO_Init()
+{
+    printf("[MEDIA_BOOT] MEDIA_VIDEO_Init enter\n");
+    MEDIA_CHECK_RET(_MEDIA_VIDEO_Step1Init(),"_MEDIA_VIDEO_Step1Init failed");
+    printf("[MEDIA_BOOT] step1 returned; wait hook begin\n");
+    MISC_WaitVideoStep1();
+    printf("[MEDIA_BOOT] wait hook returned; step2 begin\n");
+    MEDIA_CHECK_RET(_MEDIA_VIDEO_Step2Init(),"_MEDIA_VIDEO_Step2Init failed");
+    printf("[MEDIA_BOOT] MEDIA_VIDEO_Init done\n");
+    return CVI_SUCCESS;
+}
+
+int MEDIA_VIDEO_Deinit()
+{
+    if(g_mediaVideoRunStatus == 0) {
+        printf("MEDIA_VIDEO_Deinit please init and try again \n");
+        return 0;
+    }
+#if (CONFIG_APP_GUI_SUPPORT == 1)
+    GUI_Display_Stop();
+#endif
+#if (CONFIG_APP_AI_SUPPORT == 1)
+    APP_AiStop();
+#endif
+
+#if CONFIG_APP_VENC_SUPPORT
+    MEDIA_CHECK_RET(_MEDIA_VIDEO_VencDeInit(),"MEDIA_VIDEO_VencDeInit failed");
+#endif
+
+    MEDIA_CHECK_RET(_MEDIA_VIDEO_VoDeinit(),"MEDIA_VIDEO_VoDeinit failed");
+#if CONFIG_APP_VPSS_SUPPORT
+    MEDIA_CHECK_RET(_MEDIA_VIDEO_VpssDeinit(),"MEDIA_VIDEO_VpssDeinit failed");
+#endif
+    MEDIA_CHECK_RET(_MEDIA_VIDEO_ViDeInit(),"MEDIA_VIDEO_ViDeInit failed");
+    MEDIA_CHECK_RET(MEDIA_VIDEO_SysVbDeinit(),"MEDIA_VIDEO_SysVbDeinit failed");
+    g_mediaVideoRunStatus = 0;
+    return CVI_SUCCESS;
+}
+
+/**
+ * @brief  Modify frame rate ratio based in dual_switch mode
+ * @note
+ * @param  dstFrm0: sensor0 target frame rate
+ * @param  dstFrm1: sensor1 target frame rate
+ * @retval CVI_SUCCESS if switch sensor's frame rate ratio successfully
+ */
+
+/*------------------------------FOLLOWING FUNCS FOR MEDIA TEST-----------------------------------*/
+
+/**
+ * @brief  switch vpss channel's scale coefficient level
+ *
+ * @retval CVI_SUCCESS if vpss scale mode modified
+ */
+#if CONFIG_APP_VPSS_SUPPORT
+int testMedia_switch_vpss_scale_mode(int32_t argc, char** argv)
+{
+    if (argc != 2) {
+        printf("Usage: switch_vpss_scale_mode [grp] [chn] [coef_level(0~6)]\n");
+        return CVI_FAILURE;
+    }
+    int coef_level = atoi(argv[1]);
+    MEDIA_CHECK_RET(CVI_VPSS_SetChnScaleCoefLevel(0, 0, coef_level),
+                    "CVI_VPSS_SetChnScaleCoefLevel Fail");
+    VPSS_SCALE_COEF_E cur_level;
+    CVI_VPSS_GetChnScaleCoefLevel(0, 0, &cur_level);
+
+    printf("vpss grp %d chn %d cur_level = %d\n", 0, 0, cur_level);
+    return CVI_SUCCESS;
+}
+#endif
+
+
+void testMedia_video_Deinit(int32_t argc, char** argv)
+{
+    MEDIA_VIDEO_Deinit();
+}
+
+void testMedia_video_init(int32_t argc, char** argv)
+{
+    MEDIA_VIDEO_Init();
+}
+
+void testMedia_switch_pipeline(int32_t argc, char** argv)
+{
+    if (argc < 2) {
+        printf("please input 0/1 chose RGB or IR\n");
+        printf("testMedia_switch_pipeline 0/1 \n");
+        return;
+    }
+    if (atoi(argv[1]) == 0 || atoi(argv[1]) == 1) {
+        PARAM_setPipeline(atoi(argv[1]));
+    }
+}
+
+
+
+
+/**
+ * @brief  switch video pipeline in scene of single mipi multiplex
+ * @note
+ * * when sensor doesn't support resume/standby, user should restart VI for single mipi multiplex
+ *
+ * @retval None
+ */
+
+#if CONFIG_APP_VPSS_SUPPORT
+ALIOS_CLI_CMD_REGISTER(testMedia_switch_vpss_scale_mode, testMedia_switch_vpss_scale_mode,
+                       switch vpss scale coefficient level);
+#endif
 ALIOS_CLI_CMD_REGISTER(testMedia_video_Deinit, testMedia_video_Deinit, testMedia_video_Deinit);
-ALIOS_CLI_CMD_REGISTER(testMedia_switch_pipeline, testMedia_switch_pipeline, testMedia_switch_pipeline);
+ALIOS_CLI_CMD_REGISTER(testMedia_video_init, testMedia_video_init, testMedia_video_init);
+ALIOS_CLI_CMD_REGISTER(testMedia_switch_pipeline, testMedia_switch_pipeline,
+                       testMedia_switch_pipeline);
+
+#if CONFIG_SENSOR_DUAL_SWITCH
+void testMedia_sensor_switch(int32_t argc, char **argv)
+{
+    CVI_S32 snsr_type;
+    CVI_U8 dev_num;
+    ISP_SNS_OBJ_S *pSnsObj;
+
+    if(argc < 2) {
+        printf("please input 0/1 chose sensor switch\n");
+        printf("testMedia_sensor_switch 0/1 \n");
+        return ;
+    }
+
+    int sns_idx = atoi(argv[1]);
+    if (sns_idx > 1 || sns_idx < 0){
+        printf("input illegal\n");
+        return ;
+    }
+
+    getSnsType(&snsr_type, &dev_num);
+    pSnsObj = getSnsObj(snsr_type);
+    if (!pSnsObj) {
+        printf("pSnsObj null, %d\n", snsr_type);
+        return;
+    }
+
+    if (pSnsObj->pfnSnsDualSwitch) {
+        pSnsObj->pfnSnsDualSwitch(sns_idx);
+    }
+    else {
+        printf("sns %d not support dual switch\n", snsr_type);
+    }
+}
+ALIOS_CLI_CMD_REGISTER(testMedia_sensor_switch, testMedia_sensor_switch, testMedia_sensor_switch);
+#endif
+
+#if CONFIG_APP_DUMP_FRAME
+static void dump_vi_raw(int32_t argc, char **argv)
+{
+	VI_PIPE ViPipe = 0;
+	VI_DUMP_ATTR_S stDumpAttr = {0};
+	VIDEO_FRAME_INFO_S stVideoFrame[2];
+	COMPRESS_MODE_E enCompressMode = COMPRESS_MODE_NONE;
+	CVI_U32 u32Count = 1;
+	CVI_U32 u32Seq;
+
+	if ((argc < 2) || (argc > 4)) {
+		printf("Usage: %s <pipe> [count(1~60)] [compress_mode]\n", argv[0]);
+		return;
+	}
+
+	if (argc > 1) {
+		ViPipe = (VI_PIPE)atoi(argv[1]);
+		if ((ViPipe < 0) || (ViPipe >= VI_MAX_PIPE_NUM)) {
+			printf("Invalid pipe %d\n", ViPipe);
+			return;
+		}
+	}
+	if (argc > 2) {
+		int count = atoi(argv[2]);
+		if ((count <= 0) || (count > 60)) {
+			printf("Invalid count %d, range is 1~60\n", count);
+			return;
+		}
+		u32Count = (CVI_U32)count;
+	}
+	if (argc > 3) {
+		int mode = atoi(argv[3]);
+		if ((mode <= COMPRESS_MODE_NONE) || (mode >= COMPRESS_MODE_BUTT)) {
+			printf("Invalid compress mode %d\n", mode);
+			return;
+		}
+		enCompressMode = (COMPRESS_MODE_E)mode;
+	}
+
+	memset(stVideoFrame, 0, sizeof(stVideoFrame));
+	stVideoFrame[0].stVFrame.enPixelFormat = PIXEL_FORMAT_RGB_BAYER_12BPP;
+	stVideoFrame[1].stVFrame.enPixelFormat = PIXEL_FORMAT_RGB_BAYER_12BPP;
+	stVideoFrame[0].stVFrame.enCompressMode = enCompressMode;
+	stVideoFrame[1].stVFrame.enCompressMode = enCompressMode;
+
+	stDumpAttr.bEnable = CVI_TRUE;
+	stDumpAttr.u32Depth = 0;
+	stDumpAttr.enDumpType = VI_DUMP_TYPE_RAW;
+	if (CVI_VI_SetPipeDumpAttr(ViPipe, &stDumpAttr) != CVI_SUCCESS) {
+		printf("CVI_VI_SetPipeDumpAttr fail\n");
+		return;
+	}
+
+	for (u32Seq = 0; u32Seq < u32Count; ++u32Seq) {
+		CVI_S32 s32FrameNum = 1;
+		CVI_S32 i;
+
+		if (CVI_VI_GetPipeFrame(ViPipe, stVideoFrame, 1000) != CVI_SUCCESS) {
+			printf("CVI_VI_GetPipeFrame %u fail\n", u32Seq);
+			break;
+		}
+
+		if (stVideoFrame[1].stVFrame.u64PhyAddr[0] != 0)
+			s32FrameNum = 2;
+
+		for (i = 0; i < s32FrameNum; ++i) {
+			CVI_CHAR szPrefix[32];
+			CVI_CHAR szBayer[10];
+
+			getBayerName(stVideoFrame[i].stVFrame.enBayerFormat, szBayer, sizeof(szBayer));
+			snprintf(szPrefix, sizeof(szPrefix), "vi_raw_%s_%s",
+				 (i == 0) ? "le" : "se", szBayer);
+			if (dumpVideoFrame(szPrefix, ViPipe, i, &stVideoFrame[i], u32Seq, "raw") != CVI_SUCCESS)
+				printf("dump raw frame %u-%d fail\n", u32Seq, i);
+		}
+
+		if (CVI_VI_ReleasePipeFrame(ViPipe, stVideoFrame) != CVI_SUCCESS)
+			printf("CVI_VI_ReleasePipeFrame fail\n");
+	}
+
+	stDumpAttr.bEnable = CVI_FALSE;
+	CVI_VI_SetPipeDumpAttr(ViPipe, &stDumpAttr);
+}
+
+static void dump_vi_yuv(int32_t argc, char **argv)
+{
+	VI_PIPE ViPipe = 0;
+	VI_CHN ViChn = 0;
+	VIDEO_FRAME_INFO_S stFrameInfo;
+	CVI_U32 u32Count = 1;
+	CVI_U32 u32Seq;
+
+	if ((argc < 3) || (argc > 4)) {
+		printf("Usage: %s <pipe> <chn> [count(1~60)]\n", argv[0]);
+		return;
+	}
+
+	if (argc > 1) {
+		ViPipe = (VI_PIPE)atoi(argv[1]);
+		if ((ViPipe < 0) || (ViPipe >= VI_MAX_PIPE_NUM)) {
+			printf("Invalid pipe %d\n", ViPipe);
+			return;
+		}
+	}
+	if (argc > 2) {
+		ViChn = (VI_CHN)atoi(argv[2]);
+		if ((ViChn < 0) || (ViChn >= (VI_MAX_CHN_NUM + VI_MAX_EXT_CHN_NUM))) {
+			printf("Invalid vi chn %d\n", ViChn);
+			return;
+		}
+	}
+	if (argc > 3) {
+		int count = atoi(argv[3]);
+		if ((count <= 0) || (count > 60)) {
+			printf("Invalid count %d, range is 1~60\n", count);
+			return;
+		}
+		u32Count = (CVI_U32)count;
+	}
+
+	for (u32Seq = 0; u32Seq < u32Count; ++u32Seq) {
+		if (CVI_VI_GetChnFrame(ViPipe, ViChn, &stFrameInfo, 1000) != CVI_SUCCESS) {
+			printf("CVI_VI_GetChnFrame %u fail\n", u32Seq);
+			break;
+		}
+
+		if (dumpVideoFrame("vi_yuv", ViPipe, ViChn, &stFrameInfo, u32Seq, "yuv") != CVI_SUCCESS)
+			printf("dump vi frame %u fail\n", u32Seq);
+
+		if (CVI_VI_ReleaseChnFrame(ViPipe, ViChn, &stFrameInfo) != CVI_SUCCESS) {
+			printf("CVI_VI_ReleaseChnFrame fail\n");
+			break;
+		}
+	}
+}
+
+static void dump_vpss_yuv(int32_t argc, char **argv)
+{
+	VPSS_GRP VpssGrp = 0;
+	VPSS_CHN VpssChn = 0;
+	VIDEO_FRAME_INFO_S stFrameInfo;
+	CVI_U32 u32Count = 1;
+	CVI_U32 u32Seq;
+
+	if ((argc < 3) || (argc > 4)) {
+		printf("Usage: %s <grp> <chn> [count(1~60)]\n", argv[0]);
+		return;
+	}
+
+	if (argc > 1) {
+		VpssGrp = (VPSS_GRP)atoi(argv[1]);
+		if ((VpssGrp < 0) || (VpssGrp >= VPSS_MAX_GRP_NUM)) {
+			printf("Invalid vpss grp %d\n", VpssGrp);
+			return;
+		}
+	}
+	if (argc > 2) {
+		VpssChn = (VPSS_CHN)atoi(argv[2]);
+		if ((VpssChn < 0) || (VpssChn >= VPSS_MAX_CHN_NUM)) {
+			printf("Invalid vpss chn %d\n", VpssChn);
+			return;
+		}
+	}
+	if (argc > 3) {
+		int count = atoi(argv[3]);
+		if ((count <= 0) || (count > 60)) {
+			printf("Invalid count %d, range is 1~60\n", count);
+			return;
+		}
+		u32Count = (CVI_U32)count;
+	}
+
+	for (u32Seq = 0; u32Seq < u32Count; ++u32Seq) {
+		if (CVI_VPSS_GetChnFrame(VpssGrp, VpssChn, &stFrameInfo, 1000) != CVI_SUCCESS) {
+			printf("CVI_VPSS_GetChnFrame %u fail\n", u32Seq);
+			break;
+		}
+
+		if (dumpVideoFrame("vpss_yuv", VpssGrp, VpssChn, &stFrameInfo, u32Seq, "yuv") != CVI_SUCCESS)
+			printf("dump vpss frame %u fail\n", u32Seq);
+
+		if (CVI_VPSS_ReleaseChnFrame(VpssGrp, VpssChn, &stFrameInfo) != CVI_SUCCESS) {
+			printf("CVI_VPSS_ReleaseChnFrame fail\n");
+			break;
+		}
+	}
+}
+
+ALIOS_CLI_CMD_REGISTER(dump_vi_raw, dump_vi_raw, dump VI raw frame);
+ALIOS_CLI_CMD_REGISTER(dump_vi_yuv, dump_vi_yuv, dump VI YUV frame);
+ALIOS_CLI_CMD_REGISTER(dump_vpss_yuv, dump_vpss_yuv, dump VPSS YUV frame);
+#endif

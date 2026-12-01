@@ -48,10 +48,10 @@ license: Copyright (C) Cvitek Co., Ltd. 2019-2020. All rights reserved. # <可�
 build_config:
   cflag: '-Werror -Wall -Wextra -fno-strict-aliasing -O3'
   internal_include:
-    - include
     - src
     - src/bm1822
-    - src/mars
+    - src/cv181x
+    - src/cv190x
   include:
     - ../include
 # source_file:                             # <可选项> 指定参与编译的源代码文件，支持通配符，采用相对路径
@@ -59,8 +59,10 @@ build_config:
 source_file:
   - src/*.c
   - src/bm1822/*.c
-  - src/mars/*.c
-  - src/cv1822/*.c
+  # - src/cv1822/*.c
+  - src/cv181x/*.c ? <__CV181X__>
+  - src/cv180x/*.c ? <__CV180X__>
+  - src/cv190x/*.c ? <__CV190X__>
 
 ## 第五部分：配置信息
 # def_config:                              # 组件的可配置项

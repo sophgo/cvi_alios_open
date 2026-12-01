@@ -1,0 +1,117 @@
+## 第一部分： 基础信息
+name: cv190x_mw_isp_daemon                      # <必选项> 包名称 （符合C语言变量命名规则），长度少于等于64字节
+version: develop                             # <必选项> 组件版本号
+description: Cvitek isp daemon library.      # <必选项> 建议至少20字以上
+type: common                                 # <必选项> 组件类型，为：solution, chip, board, common, sdk
+tag: 核心模块                                # <可选项> 组件分类，缺省值： ''
+keywords:                                    # <可选项> 标签，会影响到组件被搜索的效果，合理的标签很重要
+  - base
+license: Copyright (C) Cvitek Co., Ltd. 2019-2020. All rights reserved. # <可选项> 源代码的许可证，要确保所有代码、文件的许可证不冲突。如：MIT，Apache license v2.0，BSD
+
+## 第二部分：依赖信息
+#           指定该组件依赖的组件及版本
+# sdk_chip:                                # <可选项> 该组件依赖sdk组件，合理的依赖才能保证组件能编译、使用
+#   - sdk_chip_csky_dummy: v7.4.0
+#   - sdk_chip_riscv_dummy: v7.4.0
+# depends:                                 # <可选项> 该组件依赖其他的组件，合理的依赖才能保证组件能编译、使用
+#   - minilibc: v7.4.0
+#   - aos: v7.4.0
+depends:
+  - lwip: develop
+
+## 第三部分：板级信息
+#hw_info:
+#  arch_name: arm
+#  cpu_name: cortex-a53
+#  vendor_name: cvitek
+#  ld_script: gcc_csky.ld
+#  toolchain_prefix: aarch64-none-elf
+# flash_program: d1_flash.elf
+
+## 第四部分：编译连接信息
+# build_config:                            # <可选项> 编译配置项
+#   include:                               # <可选项> 编译时，影响编译器的-I 参数 ,全局有效
+#     - src                                #        include 只能是该软件包下的目录，不能使用外部目录
+#   internal_include:                      # <可选项> 编译时，影响编译器的-I 参数 ,组件内有效
+#     - include
+#   cflag: ''                              # <可选项> C 编译器所需要要的编译参数
+#   cxxflag: ''                            # <可选项> CXX 编译器所需要要的编译参数
+#   asmflag: ''                            # <可选项> 汇编器所需要要参数
+#   define:                                # <可选项> 宏定义, 增加编译器的-D 选项,如：
+#     XXX: 1                               #   -DXXX=1
+#     AAA: 1                               #   -DAAA
+#     STR: "abc"                           #   -DSTR="abc"
+#   libs:                                  # 该组件中支持的二进制静态库,如：libxxx.a, libyyy.a
+#     - xxx                                #   -lxxx
+#     - yyy                                #   -lyyy
+#   libpath:                               # 指定静态库所在的路径（相对于该组件路径）
+#     - libs                               #   -Llibs
+build_config:
+  include:
+    - alios_compat/inc
+    - alios_compat/src
+    - include
+    - ../cv190x_mw_isp/include
+    - ../cv190x_mw_vi/include
+    - ../uapi
+    - ../include/isp/cv190x
+    - ../include
+    - ../cv190x_mw_isp/alios/inc
+    - json_struct
+    - ../../../../../../cvi_mpi/modules/isp/common/raw_replay_offline
+    - ../../../../../../cvi_mpi/modules/isp/common/raw_replay
+    - ../../../../../../cvi_mpi/modules/isp/cv190x/isp/inc
+    - ../../../../../solutions/smart_doorbell
+    - ../../../../lwip/include
+    - ../../../../posix/include
+    - ../../../../aoshal/include
+    - src
+  define:
+    TIOCOUTQ: 0x5411
+    RTOS_ALIOS: 1
+    USE_CVI_JSONC_LIBRARY: 1
+    # LOG_* macros: cvi_ispd2_log.h includes <syslog.h> which on AliOS resolves
+    # to csi/syslog.h that does NOT define these. Define them here instead.
+    LOG_EMERG: 0
+    LOG_ALERT: 1
+    LOG_CRIT: 2
+    LOG_ERR: 3
+    LOG_WARNING: 4
+    LOG_NOTICE: 5
+    LOG_INFO: 6
+    LOG_DEBUG: 7
+  cflag: -include signal_decl.h -Wno-error=char-subscripts -Wno-error=format-truncation
+
+# source_file:
+#   - src/*.c                              # 例：组件 src 目录下所有的扩展名为 c 的源代码文件
+source_file:
+  - src/*.c
+  - json_struct/*.c
+  - alios_compat/src/*.c
+## middleware
+
+## 第五部分：配置信息
+# def_config:                              # 组件的可配置项
+#   CONFIG_DEBUG: y
+#   CONFIG_PARAM_NOT_CHECK: y
+#   CONFIG_CLI: y
+
+
+## 第六部分：安装信息
+# install:
+#   - dest: include/                       # 安装的目的路径 dest是相对路径，通常是相对于YoC SDK 安装目录
+#     source:                              # 安装源列表
+#      - src/*.h                           # 支持通配符，相对路径
+install:
+  - dest: "include/"
+    source:
+      - "include/*.h"
+
+## 第七部分：导出部分
+# export:
+#   - dest: "<SOLUTION_PATH>/generated/data" # 安装的目的路径 dest是相对路径
+#     source:                                # 安装源列表
+#       - "bootimgs/boot"
+#       - "bootimgs/tee"
+#       - "bootimgs/mtb"
+#       - "configs/config.yaml"

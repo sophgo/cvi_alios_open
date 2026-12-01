@@ -1,0 +1,95 @@
+#!/bin/bash
+
+RELEASE_TURNKEY_SOLUTION=(
+    "smart_doorbell"
+    "smart_doorbell"
+)
+
+RELEASE_TURNKEY_PROJECT=(
+    "turnkey_qfn"
+    "turnkey_180xb"
+)
+
+RELEASE_TURNKEY_CHIP=(
+    "cv181xx"
+    "cv180xx"
+)
+
+RELEASE_SAVE_SWITCH="1"
+
+RELEASE_SOLUTION_ARRAY=(
+    "smart_doorbell"
+    "smart_doorbell"
+    "smart_doorbell"
+    "smart_doorbell"
+    "smart_pad"
+    "usb_cam"
+    "ipc"
+    "sophpi"
+    "peripherals_test"
+    "barcode_scan"
+)
+
+RELEASE_PROJECT_ARRAY=(
+    "turnkey_180xb"
+    "turnkey"
+    "turnkey_qfn"
+    "turnkey_bga"
+    "turnkey"
+    "turnkey"
+    "turnkey"
+    "turnkey"
+    "peripherals_qfn"
+    "turnkey"
+)
+
+RELEASE_CHIP_ARRAY=(
+    "cv180xx"
+    "cv180xx"
+    "cv181xx"
+    "cv181xx"
+    "cv181xx"
+    "cv181xx"
+    "cv181xx"
+    "cv181xx"
+    "cv181xx"
+    "cv180xx"
+)
+
+RELEASE_DELETE_FILE_PATH=(
+    "solutions/autotest"
+    "solutions/smart_doorbell/customization/turnkey/board/"
+    "solutions/mpi_sample"
+    "solutions/mpi_self_test"
+    "components/cvi_tdl/tdl_sdk/.git"
+    "components/algokit"
+    "components/cvi_platform/ai/cvi_algokit_sev3x"
+    "host-tools/Xuantie-900-gcc-elf-newlib-x86_64-V2.6.1"
+)
+
+DEPEND_MMFSDK_DIRS=(
+    "cvi_tpu"
+    "cvi_middleware"
+    "cvi_osdrv"
+    "tdl_sdk"
+    "cvi_json_c"
+    "cvi_miniz"
+)
+
+DEPEND_MMFSDK_DIRS_INCLUDE_COPY=(
+    "0"
+    "1"
+    "0"
+    "0"
+)
+
+DEPEND_CVIMMF_SDK_EXTRA_INCLUDE=(
+    "common/uapi"
+    "chip/<CVI_SOC_NAME>/uapi"
+    "common/kapi"
+)
+
+DEPEND_COMPONENTS_DIRS=(
+    "rtsp"
+    "fdk_aac"
+)

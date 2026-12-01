@@ -1,97 +1,141 @@
 #include <drv/rtc.h>
-#include "aos/cli.h"
-#include <cvi_rtc.h>
-#include <aos/hal/rtc.h>
-#include <stdio.h>
-#include <string.h>
-#include <aos/aos.h>
-
-#include <stdint.h>
-#include <drv/cvi_irq.h>
-#include <mmio.h>
-
-/*******************************************************
- * Description:	This file provides RTC test code for CVITEK platform.
- *				It initializes the RTC, sets a specific time, and then
- *				continuously reads and prints the current time every second.
- * Version:	  V1.0
- */
-
-int test_rtc_time_diff(csi_rtc_time_t tm1, csi_rtc_time_t tm2)
+#include <aos/cli.h>
+#include <ulog/ulog.h>
+#include <aos/kernel.h>
+static void rtc_callback(csi_rtc_t *rtc, void *arg)
 {
-	int diff = 0;
-
-	if (tm1.tm_year == tm2.tm_year && tm1.tm_mon == tm2.tm_mon && tm1.tm_mday == tm2.tm_mday &&
-		tm1.tm_hour == tm2.tm_hour && tm1.tm_min == tm2.tm_min) {
-		diff = tm1.tm_sec - tm2.tm_sec;
-	} else {
-		diff = 0;
-	}
-	return diff;
-}
-void test_rtc(int32_t argc, char **argv)
-{
-
-	int32_t ret;
-	int32_t i = 0;
-	int32_t sec_diff = 0;
-	csi_rtc_t rtc_handle;
-	csi_rtc_time_t rtc_time_set;
-	csi_rtc_time_t rtc_time_get;
-
-	// 1. init RTC
-	printf("Initializing RTC...\n");
-	ret = csi_rtc_init(&rtc_handle, 0);
-	if (ret != CSI_OK) {
-		printf("RTC init failed, ret = %d\n", ret);
-		return;
-	}
-	printf("RTC init success.\n");
-
-	// 2. set start time 2026-02-28 12:30:45
-	memset(&rtc_time_set, 0, sizeof(csi_rtc_time_t));
-	rtc_time_set.tm_year = 2026 - 1900;  // year since 1900
-	rtc_time_set.tm_mon  = 2 - 1;		 // month 0-11
-	rtc_time_set.tm_mday = 28;
-	rtc_time_set.tm_hour = 12;
-	rtc_time_set.tm_min  = 30;
-	rtc_time_set.tm_sec  = 10;
-
-	printf("Setting RTC time...\n");
-	ret = csi_rtc_set_time(&rtc_handle, &rtc_time_set);
-	if (ret != CSI_OK) {
-		printf("RTC set time failed, ret = %d\n", ret);
-		csi_rtc_uninit(&rtc_handle);
-		return;
-	}
-	printf("RTC set time success.\n");
-
-	// 3. read and print current time every second
-	while (i++ < 10) {
-		aos_msleep(1000);
-		memset(&rtc_time_get, 0, sizeof(csi_rtc_time_t));
-		ret = csi_rtc_get_time(&rtc_handle, &rtc_time_get);
-		if (ret == CSI_OK) {
-			printf("Current Time: %04d-%02d-%02d %02d:%02d:%02d\n",
-				   rtc_time_get.tm_year + 1900,
-				   rtc_time_get.tm_mon + 1,
-				   rtc_time_get.tm_mday,
-				   rtc_time_get.tm_hour,
-				   rtc_time_get.tm_min,
-				   rtc_time_get.tm_sec);
-		} else {
-			printf("RTC get time failed, ret = %d\n", ret);
-		}
-	}
-
-	sec_diff = test_rtc_time_diff(rtc_time_get, rtc_time_set);
-	printf("Time difference: %d seconds\n", sec_diff);
-	if (sec_diff == 10 || sec_diff == 9) // allow 1 second deviation
-		printf("[rtc]:cvitek rtc test pass\n");
-	else
-		printf("[rtc]:cvitek rtc test fail\n");
-
-	csi_rtc_uninit(&rtc_handle);
+    *((uint8_t *)arg) = 1;
+    aos_cli_printf("alarm callback\r\n");
 }
 
-ALIOS_CLI_CMD_REGISTER(test_rtc, test_rtc, test rtc function);
+static void print_usage(void)
+{
+    printf("usage:\n\trtc init <idx>"
+            "\n\trtc uinit"
+            "\n\trtc settime <\"year-mon-day hour:min:sec\">"
+            "\n\trtc gettime"
+            "\n\trtc setalarm <\"year-mon-day hour:min:sec\">"
+            "\n\trtc cancelalarm\n");
+}
+static csi_rtc_t test_rtc_handler;
+
+
+void cvi_rtc_test(int argc, char **argv)
+{
+    uint32_t idx;
+    //uint32_t device_addr;
+    //uint32_t reg_addr;
+    //uint32_t data;
+    //uint32_t reg_width;
+    //uint32_t data_width;
+    char *cmd = NULL;
+    char *para3;
+    int ret;
+    volatile uint8_t rtc_flag = 0;
+    csi_rtc_time_t tm_test = {.tm_year = 120,
+                              .tm_mon = 11,
+                              .tm_mday = 31,
+                              .tm_hour = 23,
+                              .tm_min = 59,
+                              .tm_sec = 59
+                             };
+    if (argc < 2) {
+        print_usage();
+        return;
+    }
+
+    cmd = argv[1];
+
+    if (!strcmp(cmd, "init") && argc == 3) {
+
+        idx = strtol(argv[2], NULL, 16);
+        ret = csi_rtc_init(&test_rtc_handler, idx);
+        if (ret != CSI_OK)
+        {
+            aos_cli_printf("rtc init failed\r\n");
+            return;
+        }
+    } else if (!strcmp(cmd, "uinit") && argc == 2) {
+        
+        csi_rtc_uninit(&test_rtc_handler);
+    } else if (!strcmp(cmd, "settime") && argc == 3) {
+        para3 = argv[2];
+        ret = sscanf(para3, "%d-%d-%d %d:%d:%d", &tm_test.tm_year, &tm_test.tm_mon, &tm_test.tm_mday, \
+         &tm_test.tm_hour, &tm_test.tm_min, &tm_test.tm_sec);
+        if (ret != 6){
+            aos_cli_printf("Time invalid format\r\n"); 
+        }
+        aos_cli_printf("set time: %d-%d-%d %d:%d:%d\r\n",tm_test.tm_year, tm_test.tm_mon, tm_test.tm_mday, \
+            tm_test.tm_hour, tm_test.tm_min, tm_test.tm_sec);
+        tm_test.tm_year = tm_test.tm_year - 1900;
+        tm_test.tm_mon = tm_test.tm_mon - 1;   
+        if (tm_test.tm_year < 70 || tm_test.tm_year > 199 || \
+            tm_test.tm_mon < 0 || tm_test.tm_mon > 11     || \
+            tm_test.tm_mday < 1 || tm_test.tm_mday > 31   || \
+            tm_test.tm_hour < 0 || tm_test.tm_hour > 23   || \
+            tm_test.tm_min < 0 || tm_test.tm_min > 59   || \
+            tm_test.tm_sec < 0 || tm_test.tm_sec > 59
+        ) {
+            aos_cli_printf("Passed an invalid rtc time\r\n");
+        } else {
+            ret = csi_rtc_set_time(&test_rtc_handler, &tm_test);
+            if (ret != CSI_OK)
+            {
+                aos_cli_printf("Rtc settime fail, maybe time invalid\r\n");
+                return;
+            }
+        }
+    } else if (!strcmp(cmd, "gettime") && argc == 2) {
+
+        ret = csi_rtc_get_time(&test_rtc_handler, &tm_test);
+        if (ret != CSI_OK)
+        {
+            aos_cli_printf("Rtc gettime fail, maybe time invalid\r\n"); 
+            return;
+        }
+        aos_cli_printf("%d-%02d-%02d %02d:%02d:%02d\r\n",tm_test.tm_year + 1900, tm_test.tm_mon + 1, tm_test.tm_mday, \
+        tm_test.tm_hour, tm_test.tm_min, tm_test.tm_sec);
+        
+    } else if (!strcmp(cmd, "setalarm") && argc == 3) {
+
+        para3 = argv[2];
+        ret = sscanf(para3, "%d-%d-%d %d:%d:%d", &tm_test.tm_year, &tm_test.tm_mon, &tm_test.tm_mday, \
+         &tm_test.tm_hour, &tm_test.tm_min, &tm_test.tm_sec);
+        if (ret != 6){
+            aos_cli_printf("Rtc time invalid format\r\n"); 
+        }
+        aos_cli_printf("set alarm: %d-%d-%d %d:%d:%d\r\n",tm_test.tm_year, tm_test.tm_mon, tm_test.tm_mday, \
+            tm_test.tm_hour, tm_test.tm_min, tm_test.tm_sec);
+        tm_test.tm_year = tm_test.tm_year - 1900;
+        tm_test.tm_mon = tm_test.tm_mon - 1;   
+        if (tm_test.tm_year < 70 || tm_test.tm_year > 199 || \
+            tm_test.tm_mon < 0 || tm_test.tm_mon > 11     || \
+            tm_test.tm_mday < 1 || tm_test.tm_mday > 31   || \
+            tm_test.tm_hour < 0 || tm_test.tm_hour > 23   || \
+            tm_test.tm_min < 0 || tm_test.tm_min > 59   || \
+            tm_test.tm_sec < 0 || tm_test.tm_sec > 59
+        ) {
+            aos_cli_printf("Passed an invalid RTC time\r\n");
+        } else {
+            ret = csi_rtc_set_alarm(&test_rtc_handler, &tm_test, rtc_callback, (void *)&rtc_flag);
+            if (ret != CSI_OK)
+            {
+                aos_cli_printf("Rtc setalarm fail, maybe time invalid\r\n");
+                return;
+            }
+        }
+
+    } else if (!strcmp(cmd, "cancelalarm") && argc == 2) {
+        ret =  csi_rtc_cancel_alarm(&test_rtc_handler);
+        if (ret != CSI_OK)
+        {
+            aos_cli_printf("RTC cancelalarm failed\r\n");
+            return;
+        }
+    
+    }else {
+        print_usage();
+    }
+}
+
+ALIOS_CLI_CMD_REGISTER(cvi_rtc_test, rtc, rtc init/uinit/settime/gettime/setalarm/cancelalarm);

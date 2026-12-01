@@ -51,12 +51,16 @@ bool CviModel::checkIfMatchTargetChipType(std::string &target) {
 #if defined(__x86_64__) || defined(_M_X64)
   char *deviceChipType = std::getenv("SET_CHIP_NAME");
 #else
-#if CHIPID == 0x1
+#if __CV183X__ == 1
   char *deviceChipType = (char *)"cv183x";
-#elif CHIPID == 0x2
+#elif __CV182X__ == 1
   char *deviceChipType = (char *)"cv182x";
-#elif CHIPID ==  0x3
+#elif __CV181X__ ==  1
   char *deviceChipType = (char *)"cv181x";
+#elif __CV180X__ ==  1
+  char *deviceChipType = (char *)"cv180x";
+#elif __CV190X__ ==  1
+  char *deviceChipType = (char *)"cv190x";
 #else
 #error "CHIPID is not defined"
 #endif
@@ -66,6 +70,8 @@ bool CviModel::checkIfMatchTargetChipType(std::string &target) {
     _chip_type = "cv181x";
   } else if (target == "phobos") {
     _chip_type = "cv180x";
+  } else if (target == "cv190x" || target == "phobos3") {
+    _chip_type = "cv190x";
   } else {
     _chip_type = target;
   }
@@ -84,7 +90,11 @@ CVI_RC CviModel::parseModelHeader(BaseStream *stream, size_t &payload_sz, size_t
   }
 
   MODEL_HEADER header;
-  stream->read((uint8_t *)&header, 0, sizeof(header));
+  size_t read_size = stream->read((uint8_t *)&header, 0, sizeof(header));
+  if (read_size == 0) {
+    TPU_LOG_ERROR("Error, invalid cvimodel file\n");
+    return CVI_RC_INVALID_ARG;
+  }
   payload_sz = header.body_size;
   /* before version 1.1, heder size is 32 bytes */
   if (header.major == 1 && header.minor == 0) {
@@ -196,7 +206,11 @@ CVI_RC CviModel::loadDmabuf(BaseStream *stream, size_t offset, size_t size, cons
     TPU_LOG_ERROR("alloc memory for dmabuf failed, size:%zu\n", size);
     return CVI_RC_NOMEM;
   }
-  stream->read(CVI_RT_MemGetVAddr(buf), offset, size);
+  size_t read_size = stream->read(CVI_RT_MemGetVAddr(buf), offset, size);
+  if (read_size == 0) {
+    TPU_LOG_ERROR("Error, invalid cvimodel file\n");
+    return CVI_RC_INVALID_ARG;
+  }
   size_t length = size;
 
   bool enable_pmu = false;
@@ -229,7 +243,11 @@ CVI_RC CviModel::loadCmdbuf(BaseStream *stream, size_t offset, size_t size, cons
   std::vector<uint8_t> cmdbuf(size);
   bool enable_pmu = false;
 
-  stream->read(cmdbuf.data(), offset, size);
+  size_t read_size = stream->read(cmdbuf.data(), offset, size);
+  if (read_size == 0) {
+    TPU_LOG_ERROR("Error, invalid cvimodel file\n");
+    return CVI_RC_INVALID_ARG;
+  }
 
   const char *pmu_enable_env = std::getenv("TPU_ENABLE_PMU");
   if (pmu_enable_env) {
@@ -269,7 +287,11 @@ CVI_RC CviModel::loadWeight(BaseStream *stream, size_t offset, size_t size) {
     TPU_LOG_ERROR("alloc memory for weight failed, size:%zu\n", size);
     return CVI_RC_NOMEM;
   }
-  stream->read(CVI_RT_MemGetVAddr(_weight_mem), offset, size);
+  size_t read_size = stream->read(CVI_RT_MemGetVAddr(_weight_mem), offset, size);
+  if (read_size == 0) {
+    TPU_LOG_ERROR("Error, invalid cvimodel file\n");
+    return CVI_RC_INVALID_ARG;
+  }
   CVI_RT_MemFlush(_ctx, _weight_mem);
   return CVI_RC_SUCCESS;
 }
@@ -302,7 +324,11 @@ CVI_RC CviModel::parse(BaseStream *stream) {
     TPU_LOG_ERROR("Failed to allocate memory\n");
     return CVI_RC_NOMEM;
   }
-  stream->read(_model_body, header_size, payload_size);
+  size_t read_size = stream->read(_model_body, header_size, payload_size);
+  if (read_size == 0) {
+    TPU_LOG_ERROR("Error, invalid cvimodel file\n");
+    return CVI_RC_INVALID_ARG;
+  }
 
   _fb_model = (cvi::model::Model *)cvi::model::GetModel(_model_body);
   ret = showAndCheckVersion();
@@ -356,19 +382,25 @@ std::string CviModel::getChipType(
     const std::string &modelFile,
     const int8_t *buf, size_t size) {
   BaseStream *stream;
+  std::string chip_name = "";
   if (!modelFile.empty()) {
     stream = new FileStream(modelFile);
   } else if (buf) {
     stream = new BufferStream(buf, size);
   } else {
-    assert(0);
+    return chip_name;
   }
   if (stream->length() <= sizeof(MODEL_HEADER)) {
     TPU_LOG_ERROR("Error, invalid cvimodel file\n");
-    assert(0);
+    return chip_name;
   }
   MODEL_HEADER header;
-  stream->read((uint8_t *)&header, 0, sizeof(header));
+  size_t read_size = stream->read((uint8_t *)&header, 0, sizeof(header));
+  if (read_size == 0) {
+    TPU_LOG_ERROR("Error, invalid cvimodel file\n");
+    return chip_name;
+  }
+
   delete stream;
   return std::string(header.chip);
 }

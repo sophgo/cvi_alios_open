@@ -32,7 +32,7 @@ extern "C" {
 /**
  * Memory buffer align to MM_ALIGN_SIZE
  */
-#define MM_ALIGN_BIT            6
+#define MM_ALIGN_BIT            3
 #define MM_ALIGN_SIZE           (1 << MM_ALIGN_BIT)
 #define MM_ALIGN_MASK           (MM_ALIGN_SIZE - 1)
 #define MM_ALIGN_UP(a)          (((a) + MM_ALIGN_MASK) & ~MM_ALIGN_MASK)
@@ -59,6 +59,26 @@ extern "C" {
  * Min size of memory heap
  */
 #define MM_MIN_HEAP_SIZE        1024
+
+/**
+ * ION (reserved) heap configuration.
+ *
+ * RHINO_CONFIG_ION_SIZE is the size of the reserved ION region carved out of
+ * the TOP of the main heap at k_mm_init() time (the address is derived at
+ * runtime, nothing has to be written in the linker script).  Define it in the
+ * solution/board package.yaml def_config, e.g. RHINO_CONFIG_ION_SIZE: 0x800000.
+ * Leaving it undefined (or 0) disables the ION heap entirely.
+ *
+ * MM_ION_ALIGN is the alignment guaranteed for every ION allocation.  Peripheral
+ * DMA engines require 4 KiB alignment.
+ */
+#ifndef RHINO_CONFIG_ION_SIZE
+#define RHINO_CONFIG_ION_SIZE   0
+#endif
+
+#ifndef MM_ION_ALIGN
+#define MM_ION_ALIGN            4096
+#endif
 
 /* magic word for check overwrite or corrupt */
 #define MM_DYE_USED             0xFEFE
@@ -146,7 +166,7 @@ typedef struct free_ptr_struct {
 #define ALIGN_UP_2(a) ((a % 2 == 0) ? a : (a + 1))
 
 typedef struct k_mm_list_struct {
-// #if (RHINO_CONFIG_MM_DEBUG > 0)
+#if (RHINO_CONFIG_MM_DEBUG > 0)
     uint16_t dye;
     uint8_t owner_id;
     uint8_t trace_id;
@@ -154,7 +174,7 @@ typedef struct k_mm_list_struct {
 #if (RHINO_CONFIG_MM_TRACE_LVL > 0)
     void  *trace[ALIGN_UP_2(RHINO_CONFIG_MM_TRACE_LVL)];
 #endif
-// #endif
+#endif
     struct k_mm_list_struct *prev;
     /**<
      * buffer payload size, and:

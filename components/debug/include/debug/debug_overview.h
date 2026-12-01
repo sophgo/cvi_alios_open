@@ -75,13 +75,6 @@ void debug_sem_overview(int (*print_func)(const char *fmt, ...));
 void debug_mutex_overview(int (*print_func)(const char *fmt, ...));
 
 /**
- * This function print the overview of event
- * @param[in]   print_func    function to output information, NULL for
- * "printf"
- */
-void debug_event_overview(int (*print_func)(const char *fmt, ...));
-
-/**
  * This function print the overview of all
  * @param[in]   print_func    function to output information, NULL for
  * "printf"

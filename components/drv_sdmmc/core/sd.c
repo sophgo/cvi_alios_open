@@ -333,7 +333,7 @@ SDK_ALIGN(uint32_t g_sdio[SDK_SIZEALIGN(SDMMC_GLOBAL_BUFFER_SIZE, SDMMC_DATA_BUF
           MAX(SDMMC_DATA_BUFFER_ALIGN_CACHE, SDMMCHOST_DMA_BUFFER_ADDR_ALIGN));
 
 //sd_card_t SD_SDCard;
-sd_card_t SDIO_SDCard;
+// sd_card_t SDIO_SDCard;
 
 /*******************************************************************************
  * Code
@@ -1554,9 +1554,9 @@ status_t SD_CardInit(sd_card_t *card)
     }
 
     /* allow user select the work voltage, if not select, sdmmc will handle it automatically */
-    if (kSDMMCHOST_SupportV180 != SDMMCHOST_NOT_SUPPORT) {
-        applicationCommand41Argument |= kSD_OcrSwitch18RequestFlag;
-    }
+    // if (kSDMMCHOST_SupportV180 != SDMMCHOST_NOT_SUPPORT) {
+    //     applicationCommand41Argument |= kSD_OcrSwitch18RequestFlag;
+    // }
 
     /* Check card's supported interface condition. */
     if (kStatus_Success == SD_SendInterfaceCondition(card)) {

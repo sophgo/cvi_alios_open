@@ -104,6 +104,12 @@ static csi_error_t i2c_init_idx(csi_iic_t *iic, uint32_t idx,
         goto INIT_FAIL;
     }
 
+
+	/*
+	 *Only bit 0 of 0x0502509 is valid. When this bit is set to 1,
+	 *pwr_gpio6 serves as PWR_IIC_SDA (Power IIC Data Line),
+	 *and pwr_gpio8 serves as PWR_IIC_SCL (Power IIC Clock Line).
+	 */
 	if (idx == 5)
 		mmio_write_32(0x0502509c, 0x1);
 
@@ -156,7 +162,7 @@ static void i2c_read_cmd(uint32_t idx, uint32_t device_addr,
     csi_iic_t *iic = &iic_adapter_list[idx];
     csi_iic_mem_addr_size_t reg_addr_len;
     uint8_t value[4] = {0};
-    uint32_t timeout = 10;
+    uint32_t timeout = 100;
 
     i2c_init_idx(iic, idx, IIC_MODE_MASTER, IIC_ADDRESS_7BIT,
                  IIC_BUS_SPEED_STANDARD);
@@ -186,7 +192,7 @@ static void i2c_write_cmd(uint32_t idx, uint32_t device_addr,
     csi_iic_t *iic = &iic_adapter_list[idx];
     csi_iic_mem_addr_size_t reg_addr_len;
     uint8_t value[4] = {0};
-    uint32_t timeout = 1;
+    uint32_t timeout = 100;
 
     i2c_init_idx(iic, idx, IIC_MODE_MASTER, IIC_ADDRESS_7BIT,
                  IIC_BUS_SPEED_STANDARD);

@@ -1,0 +1,66 @@
+
+#include "tdl_model_factory.hpp"
+#include "utils/image_draw.hpp"
+
+int main(int argc, char **argv) {
+  if (argc != 3) {
+    printf("Usage: %s <model_dir> <image_path>\n", argv[0]);
+    return -1;
+  }
+  std::string model_dir = argv[1];
+  std::string image_path = argv[2];
+
+  std::shared_ptr<BaseImage> image = ImageFactory::readImage(image_path);
+  if (!image) {
+    printf("Failed to create image\n");
+    return -1;
+  }
+  TDLModelFactory &model_factory = TDLModelFactory::getInstance();
+  model_factory.loadModelConfig();
+  model_factory.setModelDir(model_dir);
+  std::shared_ptr<BaseModel> model =
+      model_factory.getModel(ModelType::KEYPOINT_FACE_V2);
+  if (!model) {
+    printf("Failed to create model\n");
+    return -1;
+  }
+
+  std::vector<std::shared_ptr<ModelOutputInfo>> out_datas;
+  std::vector<std::shared_ptr<BaseImage>> input_images = {image};
+  model->inference(input_images, out_datas);
+
+  std::vector<std::vector<float>> landmarks;
+  for (size_t i = 0; i < out_datas.size(); i++) {
+    std::shared_ptr<ModelLandmarksInfo> landmarks_meta =
+        std::static_pointer_cast<ModelLandmarksInfo>(out_datas[i]);
+    std::vector<float> landmark;
+    printf("face_meta size: %ld,score:%f,blurness:%f\n",
+           landmarks_meta->landmarks_x.size(),
+           landmarks_meta->landmarks_score[0],
+           landmarks_meta->landmarks_score[1]);
+    for (size_t j = 0; j < landmarks_meta->landmarks_x.size(); j++) {
+      printf("face_meta pts: %f, %f\n", landmarks_meta->landmarks_x[j],
+             landmarks_meta->landmarks_y[j]);
+      landmark.push_back(landmarks_meta->landmarks_x[j]);
+      landmark.push_back(landmarks_meta->landmarks_y[j]);
+    }
+    landmarks.push_back(landmark);
+  }
+
+  DrawCanvas canvas;
+  int32_t ret = ImageDraw::canvasFromImage(image, canvas);
+  if (ret != 0) {
+    printf("Failed to get drawable canvas\n");
+    return -1;
+  }
+  for (size_t i = 0; i < landmarks.size(); i++) {
+    for (size_t j = 0; j < landmarks[i].size(); j += 2) {
+      printf("landmark: %f, %f\n", landmarks[i][j], landmarks[i][j + 1]);
+      ImageDraw::circle(canvas, int(landmarks[i][j]), int(landmarks[i][j + 1]),
+                        2, DrawColors::kRed, -1);
+    }
+  }
+  ImageFactory::writeImage("landmark.jpg", image);
+
+  return 0;
+}

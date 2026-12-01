@@ -25,7 +25,17 @@
 
 typedef int (*KMM_PRINT)(const char *fmt, ...);
 
+/*
+ * Default sink for the dumpsys helpers.  aos_debug_printf() writes straight to
+ * the console, so it stays usable while the mm critical section has interrupts
+ * disabled; plain printf() would be rejected there by console_uart.c.  Without
+ * the debug component fall back to printf.
+ */
+#if defined (AOS_COMP_DEBUG) && AOS_COMP_DEBUG
+KMM_PRINT print = aos_debug_printf;
+#else
 KMM_PRINT print = printf;
+#endif
 
 #if (RHINO_CONFIG_MM_DEBUG > 0)
 uint8_t g_mmlk_cnt;
@@ -313,43 +323,44 @@ void dump_kmm_task_info(k_mm_head *mmhead)
 uint32_t dumpsys_mm_info_func(uint32_t mm_status)
 {
     cpu_cpsr_t flags_cpsr = 0;
+    KMM_PRINT  printer = print;
 
     if (mm_status != KMM_ERROR_LOCKED) {
         KMM_CRITICAL_ENTER(g_kmm_head, flags_cpsr);
     } else {
         extern int printk(const char *fmt, ...);
-        print = printk;
+        printer = printk;
     }
 
-    print("\r\n");
-    print("------------------------------- all memory blocks --------------------------------- \r\n");
-    print("g_kmm_head = %8x\r\n", (unsigned long)g_kmm_head);
+    printer("\r\n");
+    printer("------------------------------- all memory blocks --------------------------------- \r\n");
+    printer("g_kmm_head = %8x\r\n", (unsigned long)g_kmm_head);
     dump_kmm_map(g_kmm_head);
 
-    print("\r\n");
-    print("----------------------------- all free memory blocks ------------------------------ \r\n");
+    printer("\r\n");
+    printer("----------------------------- all free memory blocks ------------------------------ \r\n");
     dump_kmm_free_map(g_kmm_head);
 
-    print("\r\n");
-    print("--------------------------- memory allocation statistic --------------------------- \r\n");
+    printer("\r\n");
+    printer("--------------------------- memory allocation statistic --------------------------- \r\n");
     dump_kmm_statistic_info(g_kmm_head);
 
-    print("\r\n");
-    print("-------------------------------[kernel] heap size overview -------------------------------- \r\n");
-    debug_mm_overview(print);
+    printer("\r\n");
+    printer("-------------------------------[kernel] heap size overview -------------------------------- \r\n");
+    debug_mm_overview(printer);
 
 #if (RHINO_CONFIG_MM_BLK > 0)
-    print("\r\n");
-    print("--------------------------- mmblk allocation statistic ---------------------------- \r\n");
+    printer("\r\n");
+    printer("--------------------------- mmblk allocation statistic ---------------------------- \r\n");
     dump_kmm_mblk_info(g_kmm_head);
 #endif
 
-    print("\r\n");
-    print("--------------------------- task allocation statistic ----------------------------- \r\n");
+    printer("\r\n");
+    printer("--------------------------- task allocation statistic ----------------------------- \r\n");
     dump_kmm_task_info(g_kmm_head);
 
-    print("\r\n");
-    print("----------------------------------------------------------------------------------- \r\n");
+    printer("\r\n");
+    printer("----------------------------------------------------------------------------------- \r\n");
 
     if (mm_status != KMM_ERROR_LOCKED) {
         KMM_CRITICAL_EXIT(g_kmm_head, flags_cpsr);
@@ -361,43 +372,49 @@ uint32_t dumpsys_mm_info_func(uint32_t mm_status)
 uint32_t dumpsys_mm_info_func_resv(uint32_t mm_status)
 {
     cpu_cpsr_t flags_cpsr = 0;
+    KMM_PRINT  printer = print;
+
+    if (g_kmm_head_resv == NULL) {
+        printf("resv heap not initialised (no ION region on this board)\r\n");
+        return RHINO_NULL_PTR;
+    }
 
     if (mm_status != KMM_ERROR_LOCKED) {
         KMM_CRITICAL_ENTER(g_kmm_head_resv, flags_cpsr);
     } else {
         extern int printk(const char *fmt, ...);
-        print = printk;
+        printer = printk;
     }
 
-    print("\r\n");
-    print("------------------------------- all memory blocks --------------------------------- \r\n");
-    print("g_kmm_head_resv = %8x\r\n", (unsigned long)g_kmm_head_resv);
+    printer("\r\n");
+    printer("------------------------------- all memory blocks --------------------------------- \r\n");
+    printer("g_kmm_head_resv = %8x\r\n", (unsigned long)g_kmm_head_resv);
     dump_kmm_map(g_kmm_head_resv);
 
-    print("\r\n");
-    print("----------------------------- all free memory blocks ------------------------------ \r\n");
+    printer("\r\n");
+    printer("----------------------------- all free memory blocks ------------------------------ \r\n");
     dump_kmm_free_map(g_kmm_head_resv);
 
-    print("\r\n");
-    print("--------------------------- memory allocation statistic --------------------------- \r\n");
+    printer("\r\n");
+    printer("--------------------------- memory allocation statistic --------------------------- \r\n");
     dump_kmm_statistic_info(g_kmm_head_resv);
 
-    print("\r\n");
-    print("-------------------------------[kernel] heap size overview -------------------------------- \r\n");
-    debug_mm_overview_resv(print);
+    printer("\r\n");
+    printer("-------------------------------[kernel] heap size overview -------------------------------- \r\n");
+    debug_mm_overview_resv(printer);
 
 #if (RHINO_CONFIG_MM_BLK > 0)
-    print("\r\n");
-    print("--------------------------- mmblk allocation statistic ---------------------------- \r\n");
+    printer("\r\n");
+    printer("--------------------------- mmblk allocation statistic ---------------------------- \r\n");
     dump_kmm_mblk_info(g_kmm_head_resv);
 #endif
 
-    print("\r\n");
-    print("--------------------------- task allocation statistic ----------------------------- \r\n");
+    printer("\r\n");
+    printer("--------------------------- task allocation statistic ----------------------------- \r\n");
     dump_kmm_task_info(g_kmm_head_resv);
 
-    print("\r\n");
-    print("----------------------------------------------------------------------------------- \r\n");
+    printer("\r\n");
+    printer("----------------------------------------------------------------------------------- \r\n");
 
     if (mm_status != KMM_ERROR_LOCKED) {
         KMM_CRITICAL_EXIT(g_kmm_head_resv, flags_cpsr);
@@ -437,6 +454,11 @@ uint32_t dumpsys_mm_overview_func(uint32_t len)
 uint32_t dumpsys_mm_overview_func_resv(uint32_t len)
 {
     cpu_cpsr_t flags_cpsr = 0;
+    if (g_kmm_head_resv == NULL) {
+        printf("resv heap not initialised (no ION region on this board)\r\n");
+        return RHINO_NULL_PTR;
+    }
+
 
     KMM_CRITICAL_ENTER(g_kmm_head_resv, flags_cpsr);
 
@@ -519,6 +541,11 @@ uint32_t dumpsys_mm_leakcheck(uint32_t call_cnt, int32_t query_index)
 uint32_t dumpsys_mm_leakcheck_resv(uint32_t call_cnt, int32_t query_index)
 {
     cpu_cpsr_t flags_cpsr = 0;
+    if (g_kmm_head_resv == NULL) {
+        printf("resv heap not initialised (no ION region on this board)\r\n");
+        return RHINO_NULL_PTR;
+    }
+
     KMM_CRITICAL_ENTER(g_kmm_head_resv, flags_cpsr);
 
     if (query_index < 0) {
@@ -556,6 +583,11 @@ void dumpsys_mm_header_check(void)
 void dumpsys_mm_header_check_resv(void)
 {
     cpu_cpsr_t flags_cpsr = 0;
+    if (g_kmm_head_resv == NULL) {
+        printf("resv heap not initialised (no ION region on this board)\r\n");
+        return;
+    }
+
     KMM_CRITICAL_ENTER(g_kmm_head_resv, flags_cpsr);
 
     print("-----------------All error blocks:----------------\r\n");

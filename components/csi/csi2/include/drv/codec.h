@@ -255,13 +255,12 @@ csi_error_t csi_codec_output_digital_gain(csi_codec_output_t *ch, uint32_t val);
 csi_error_t csi_codec_output_analog_gain(csi_codec_output_t *ch, uint32_t val);
 
 /**
-  \brief       Set codec ouput lr channel analog gain.
+  \brief       Get codec ouput channel analog gain.
   \param[in]   ch codec output channel handle.
   \param[in]   val gain val.
   \return      error code
 */
-csi_error_t csi_codec_output_lr_analog_gain(csi_codec_output_t *ch, uint32_t stereo_id, uint32_t val);
-
+csi_error_t csi_codec_get_output_analog_gain(csi_codec_output_t *ch, uint32_t *val);
 /**
   \brief       Set codec ouput channel mix gain
   \param[in]   ch     Codec output channel handle
@@ -407,12 +406,12 @@ csi_error_t csi_codec_input_digital_gain(csi_codec_input_t *ch, uint32_t val);
 csi_error_t csi_codec_input_analog_gain(csi_codec_input_t *ch, uint32_t val);
 
 /**
-  \brief       Set codec input lr channel analog gain.
+  \brief       Get codec input channel analog gain.
   \param[in]   ch codec input channel handle.
   \param[in]   val gain val.
   \return      error code
 */
-csi_error_t csi_codec_input_lr_analog_gain(csi_codec_input_t *ch, uint32_t stereo_id, uint32_t val);
+csi_error_t csi_codec_get_input_analog_gain(csi_codec_input_t *ch, uint32_t *val);
 
 /**
   \brief       Set codec input channel mix gain

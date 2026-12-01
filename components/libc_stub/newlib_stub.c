@@ -10,9 +10,13 @@
 #include <sys/time.h>
 #include <stdarg.h>
 #include <stdlib.h>
-#include <k_api.h>
+#include <string.h>
+#include <malloc.h>
 #include <aos/kernel.h>
-#ifdef CONFIG_AOS_LWIP
+#if defined(CONFIG_KERNEL_RHINO)
+#include <k_api.h>
+#endif
+#if defined(CONFIG_TCPIP) || defined(CONFIG_SAL)
 #include <sys/socket.h>
 #ifdef TELNETD_ENABLED
 #include "lwip/apps/telnetserver.h"
@@ -29,8 +33,7 @@ extern int aos_vfs_fcntl(int fd, int cmd, int val);
 #define FD_VFS_START VFS_FD_OFFSET
 #define FD_VFS_END   (FD_VFS_START + VFS_MAX_FILE_NUM - 1)
 
-#ifdef POSIX_DEVICE_IO_NEED
-#ifdef CONFIG_AOS_LWIP
+#if defined(CONFIG_TCPIP) || defined(CONFIG_SAL)
 #include "lwipopts.h"
 #define FD_AOS_SOCKET_OFFSET (LWIP_SOCKET_OFFSET)
 #define FD_AOS_NUM_SOCKETS (MEMP_NUM_NETCONN)
@@ -41,7 +44,6 @@ extern int aos_vfs_fcntl(int fd, int cmd, int val);
 #define FD_SOCKET_END   (FD_AOS_SOCKET_OFFSET + FD_AOS_NUM_SOCKETS - 1)
 #define FD_EVENT_START  FD_AOS_EVENT_OFFSET
 #define FD_EVENT_END    (FD_AOS_EVENT_OFFSET + FD_AOS_NUM_EVENTS - 1)
-#endif
 #endif
 
 #define LIBC_CHECK_AOS_RET(ret) do {if ((ret) < 0) {ptr->_errno = -(ret); return -1; } } while (0)
@@ -57,19 +59,23 @@ int _execve_r(struct _reent *ptr, const char *name, char *const *argv,
 
 int _fcntl_r(struct _reent *ptr, int fd, int cmd, int arg)
 {
+    int ret = -1;
+
     if ((fd >= FD_VFS_START) && (fd <= FD_VFS_END)) {
 #ifdef AOS_COMP_VFS
-        int ret = aos_fcntl(fd, cmd, arg);
+        ret = aos_fcntl(fd, cmd, arg);
         LIBC_CHECK_AOS_RET(ret);
+#endif
         return ret;
-#else
-        return -1;
-#endif
-#ifdef POSIX_DEVICE_IO_NEED
-#ifdef CONFIG_AOS_LWIP
+#if defined(CONFIG_TCPIP) || defined(CONFIG_SAL)
     } else if ((fd >= FD_SOCKET_START) && (fd <= FD_EVENT_END)) {
-        return lwip_fcntl(fd, cmd, arg);
+#if defined(CONFIG_SAL)
+        extern int sal_fcntl(int s, int cmd, ...);
+        ret = sal_fcntl(fd, cmd, arg);
+#else
+        ret = lwip_fcntl(fd, cmd, arg);
 #endif
+        return ret;
 #endif
     } else {
         ptr->_errno = EBADF;
@@ -152,11 +158,9 @@ int _close_r(struct _reent *ptr, int fd)
 #else
         return -1;
 #endif
-#ifdef POSIX_DEVICE_IO_NEED
-#ifdef CONFIG_AOS_LWIP
+#if defined(CONFIG_TCPIP) || defined(CONFIG_SAL)
     } else if ((fd >= FD_SOCKET_START) && (fd <= FD_EVENT_END)) {
         return lwip_close(fd);
-#endif
 #endif
     } else {
         ptr->_errno = EBADF;
@@ -172,9 +176,11 @@ _ssize_t _read_r(struct _reent *ptr, int fd, void *buf, size_t nbytes)
 #else
         return -1;
 #endif
-#ifdef POSIX_DEVICE_IO_NEED
-#ifdef CONFIG_AOS_LWIP
+#if defined(CONFIG_TCPIP) || defined(CONFIG_SAL)
     } else if ((fd >= FD_SOCKET_START) && (fd <= FD_EVENT_END)) {
+#if defined(CONFIG_SAL)
+        return recv(fd, buf, nbytes, 0);
+#else
         return lwip_read(fd, buf, nbytes);
 #endif
 #endif
@@ -200,17 +206,17 @@ _ssize_t _write_r(struct _reent *ptr, int fd, const void *buf, size_t nbytes)
             ret = -1;
         }
         return ret;
-#ifdef POSIX_DEVICE_IO_NEED
-#ifdef CONFIG_TCPIP
+#if defined(CONFIG_TCPIP) || defined(CONFIG_SAL)
     } else if ((fd >= FD_SOCKET_START) && (fd <= FD_EVENT_END)) {
+#if defined(CONFIG_SAL)
+        return send(fd, buf, nbytes, 0);
+#else
         return lwip_write(fd, buf, nbytes);
 #endif
 #endif
     } else if ((fd == STDOUT_FILENO) || (fd == STDERR_FILENO)) {
-    #if defined(AOS_COMP_CLI) && (AOS_COMP_CLI > 0)
         extern int uart_write(const void *buf, size_t size);
         uart_write(buf, nbytes);
-    #endif
         return nbytes;
     } else {
         return -1;
@@ -224,25 +230,26 @@ int ioctl(int fildes, int request, ... /* arg */)
 
     va_start(args, request);
 
-    if ((fildes >= VFS_FD_OFFSET) &&
-        (fildes <= (VFS_FD_OFFSET + VFS_MAX_FILE_NUM - 1))) {
+    if ((fildes >= FD_VFS_START) && (fildes <= FD_VFS_END)) {
 #ifdef AOS_COMP_VFS
-        long arg  = 0;
-        arg = va_arg(args, int);
+        unsigned long arg = 0;
+        arg = va_arg(args, unsigned long);
         ret = aos_ioctl(fildes, request, arg);
         va_end(args);
 #endif
         return ret;
-#ifdef POSIX_DEVICE_IO_NEED
-#ifdef CONFIG_AOS_LWIP
+#if defined(CONFIG_TCPIP) || defined(CONFIG_SAL)
     } else if ((fildes >= FD_AOS_SOCKET_OFFSET) &&
                (fildes <= (FD_AOS_EVENT_OFFSET + FD_AOS_NUM_EVENTS - 1))) {
+#if defined(CONFIG_TCPIP)
         void *argp = NULL;
         argp = va_arg(args, void *);
         ret = lwip_ioctl(fildes, request, argp);
         va_end(args);
-        return ret;
+#else
+        ret = -1;
 #endif
+        return ret;
 #endif
     } else {
         va_end(args);
@@ -276,7 +283,7 @@ int _stat_r(struct _reent *ptr, const char *file, struct stat *pstat)
         return -1;
     }
 #ifdef AOS_COMP_VFS
-    struct aos_stat stat;
+    aos_stat_t stat;
     ret = aos_stat(file, &stat);
     LIBC_CHECK_AOS_RET(ret);
     pstat->st_mode  = stat.st_mode;
@@ -292,12 +299,12 @@ int _fstat_r(struct _reent *ptr, int fd, struct stat *buf)
 {
     int ret = -1;
 
-    if ((fd < 0) || (buf == NULL)) {
+    if ((fd < 3) || (buf == NULL)) {
         ptr->_errno = EINVAL;
         return -1;
     }
 #ifdef AOS_COMP_VFS
-    struct aos_stat stat_temp;
+    aos_stat_t stat_temp;
     ret = aos_fstat(fd, &stat_temp);
     LIBC_CHECK_AOS_RET(ret);
     buf->st_mode = stat_temp.st_mode;
@@ -428,8 +435,102 @@ void *_calloc_r(struct _reent *ptr, size_t size, size_t len)
     return mem;
 }
 
+#if (CONFIG_MEMALIGN_SUPPORT)
+struct align_struct {
+    int   used;
+    void  *ptr;
+};
+
+static struct {
+#define ALIGN_TOTAL_CNT_INIT (8)
+    int                   total_cnt;
+    int                   used_cnt;
+    struct align_struct   *ptrs;
+    aos_mutex_t           lock;
+} g_align_cb;
+
+#define align_is_init() (g_align_cb.total_cnt)
+#define align_lock()    (aos_mutex_lock(&g_align_cb.lock, AOS_WAIT_FOREVER))
+#define align_unlock()  (aos_mutex_unlock(&g_align_cb.lock))
+
+void *_memalign_r(struct _reent *ptr, size_t alignment, size_t size)
+{
+    void *rc = NULL;
+    size_t old_size, new_size;
+
+    if (!align_is_init()) {
+        aos_mutex_new(&g_align_cb.lock);
+        g_align_cb.ptrs      = aos_calloc(ALIGN_TOTAL_CNT_INIT, sizeof(struct align_struct) * ALIGN_TOTAL_CNT_INIT);
+        g_align_cb.total_cnt = ALIGN_TOTAL_CNT_INIT;
+    }
+
+    align_lock();
+    if (g_align_cb.used_cnt >= g_align_cb.total_cnt) {
+        old_size = sizeof(struct align_struct) * g_align_cb.total_cnt;
+        g_align_cb.total_cnt += ALIGN_TOTAL_CNT_INIT;
+        new_size = sizeof(struct align_struct) * g_align_cb.total_cnt;
+        g_align_cb.ptrs = aos_realloc((void*)g_align_cb.ptrs, new_size);
+        memset((uint8_t*)g_align_cb.ptrs + old_size, 0, new_size - old_size);
+    }
+
+    rc = aos_malloc_align(alignment, size);
+    if (rc) {
+        for (int i = 0; i < g_align_cb.total_cnt; i++) {
+            if (g_align_cb.ptrs[i].used == 0) {
+                g_align_cb.used_cnt++;
+                g_align_cb.ptrs[i].used = 1;
+                g_align_cb.ptrs[i].ptr  = rc;
+                break;
+            }
+        }
+    }
+    align_unlock();
+
+    return rc;
+}
+
+int posix_memalign(void **memptr, size_t alignment, size_t size)
+{
+    int rc = -1;
+    void *ptr;
+
+    ptr = memalign(alignment, size);
+    if (ptr) {
+        rc      = 0;
+        *memptr = ptr;
+    }
+
+    return rc;
+}
+#else
+void *_memalign_r(struct _reent *ptr, size_t alignment, size_t size)
+{
+    return NULL;
+}
+#endif
+
 void _free_r(struct _reent *ptr, void *addr)
 {
+    if (!addr)
+        return;
+#if (CONFIG_MEMALIGN_SUPPORT)
+    if (align_is_init()) {
+        align_lock();
+        if (g_align_cb.used_cnt) {
+            for (int i = 0; i < g_align_cb.total_cnt; i++) {
+                if (addr == g_align_cb.ptrs[i].ptr) {
+                    aos_free_align(addr);
+                    g_align_cb.used_cnt--;
+                    g_align_cb.ptrs[i].used = 0;
+                    g_align_cb.ptrs[i].ptr  = NULL;
+                    align_unlock();
+                    return;
+                }
+            }
+        }
+        align_unlock();
+    }
+#endif
     aos_free(addr);
 }
 
@@ -456,7 +557,9 @@ void _system(const char *s)
 
 void abort(void)
 {
+#if defined(CONFIG_KERNEL_RHINO)
     k_err_proc(RHINO_SYS_FATAL_ERR);
+#endif
     __builtin_unreachable(); // fix noreturn warning
 }
 

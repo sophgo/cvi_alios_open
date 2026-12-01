@@ -34,44 +34,10 @@
 #include <fcntl.h>
 
 extern int32_t csi_spi_send_receive(csi_spi_t *spi, const void *data_out, void *data_in, uint32_t size, uint32_t timeout);
-void hex_dump(char *buf, int len, int addr);
+extern void hex_dump(char *buf, int len, int addr);
 #define DATA_LEN	128
 int send_finished = 1;
 int receive_finished = 1;
-
-void hex_dump(char *buf, int len, int addr)
-{
-	int i, j, k, extra_len;
-	char binstr[128];
-
-	extra_len = 0;
-	for (i = 0; i < len; i++) {
-		if ((i % 16) == 0) {
-			extra_len = 0;
-			extra_len += sprintf(binstr + extra_len, "%08x -", i + addr);
-			extra_len += sprintf(binstr + extra_len, " %02x", (unsigned char)buf[i]);
-		} else if ((i % 16) == 15) {
-			extra_len += sprintf(binstr + extra_len, " %02x", (unsigned char)buf[i]);
-			extra_len += sprintf(binstr + extra_len, "  ");
-			for (j = i - 15; j <= i; j++)
-				extra_len += sprintf(binstr + extra_len, "%c", ('!' < buf[j] && buf[j] <= '~') ? buf[j] : '.');
-			printf("%s\n", binstr);
-		} else {
-			extra_len += sprintf(binstr + extra_len, " %02x", (unsigned char)buf[i]);
-		}
-	}
-
-	if ((i % 16) != 0) {
-		k = 16 - (i % 16);
-		for (j = 0; j < k; j++)
-			extra_len += sprintf(binstr + extra_len, "   ");
-		extra_len += sprintf(binstr + extra_len, "  ");
-		k = 16 - k;
-		for (j = i - k; j < i; j++)
-			extra_len += sprintf(binstr + extra_len, "%c", ('!' < buf[j] && buf[j] <= '~') ? buf[j] : '.');
-		printf("%s\n", binstr);
-	}
-}
 
 void spi_callback_func(csi_spi_t *spi, csi_spi_event_t event, void *arg)
 {
@@ -86,7 +52,7 @@ int config_spi_transfer(csi_spi_t *spi_handler)
 {
 	int spi_ret = 0;
 
-	spi_ret = csi_spi_init(spi_handler, 0);
+	spi_ret = csi_spi_init(spi_handler, 2);
 	if (spi_ret == CSI_ERROR) {
 		printf("spi init failed returned, actual %d\n", spi_ret);
 		return -1;
@@ -203,14 +169,14 @@ int test_spi_interface(int argc, char **argv)
 			while((receive_finished || send_finished));
 		}
 
-		for (i = 0; i < DATA_LEN; i++) {
-			if (send_buffer[i] != receive_buffer[i]) {
-				strcpy(op, "failed");
-				printf("data is different, at 0x%x pos\n", i);
-				break;
+			for (i = 0; i < DATA_LEN; i++) {
+				if (send_buffer[i] != receive_buffer[i]) {
+					strcpy(op, "failed");
+					printf("data is different, at 0x%x pos\n", i);
+					break;
+				}
+				strcpy(op, "success");
 			}
-			strcpy(op, "success");
-		}
 
 		hex_dump((char *)receive_buffer, DATA_LEN, 0);
 		printf("\n######################## %s test %s! ##############################\n", t_case->desc, op);

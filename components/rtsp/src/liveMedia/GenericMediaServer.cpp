@@ -201,9 +201,8 @@ void GenericMediaServer::incomingConnectionHandlerOnSocket(int serverSocket) {
   }
 
   ignoreSigPipeOnSocket(clientSocket); // so that clients on the same host that are killed don't also kill us
-  makeSocketNonBlocking(clientSocket);
-  increaseSendBufferTo(envir(), clientSocket, 50*1024);
-  
+  //makeSocketNonBlocking(clientSocket);
+  increaseSendBufferTo(envir(), clientSocket, 3 * 50 * 1024);
 #ifdef RTSP_DEBUG
   envir() << "accept()ed connection from " << AddressString(clientAddr).val() << "\n";
 #endif

@@ -43,14 +43,43 @@ extern "C" int initializeWinsockIfNecessary();
 #define USE_SIGNALS 1
 #endif
 #include <stdio.h>
+#include "rtsp_exapi.h"
+#include <devices/netdrv.h>
 
 #undef SO_REUSEPORT //for alios unsupport SO_REUSEPORT
 // By default, use INADDR_ANY for the sending and receiving interfaces:
+static int g_GroupSockupdateIpaddr = 0;
 netAddressBits SendingInterfaceAddr = INADDR_ANY;
 netAddressBits ReceivingInterfaceAddr = INADDR_ANY;
 
+
 static void socketErr(UsageEnvironment& env, char const* errorMsg) {
   env.setResultErrMsg(errorMsg);
+}
+
+void CVI_RtspUpdateIP_CallBack()
+{
+    g_GroupSockupdateIpaddr = 0;
+    struct sockaddr_in fromAddr;
+    rvm_dev_t *dev = NULL;
+    ip_addr_t ipaddr;
+    ip_addr_t netmask;
+    ip_addr_t gw;
+#if (CONFIG_APP_ETHERNET_SUPPORT == 1)
+    dev = rvm_hal_device_find("eth", 0);
+#elif (CONFIG_APP_WIFI_SUPPORT == 1)
+    dev = rvm_hal_device_find("wifi", 0);
+#else
+    dev = rvm_hal_device_find("eth", 0);
+#endif
+    if (dev != NULL) {
+        if (rvm_hal_net_get_ipaddr(dev, &ipaddr, &netmask, &gw) != 0) {
+            return ;
+        } else {
+            fromAddr.sin_addr.s_addr = inet_addr(ipaddr_ntoa((ip4_addr_t *)ip_2_ip4(&ipaddr)));
+        }
+    }
+    printf("rtsp Change ip : %s \n", inet_ntoa(fromAddr.sin_addr.s_addr));
 }
 
 NoReuse::NoReuse(UsageEnvironment& env)
@@ -651,6 +680,8 @@ Boolean getSourcePort(UsageEnvironment& env, int socket, Port& port) {
   return True;
 }
 
+
+
 static Boolean badAddressForUs(netAddressBits addr) {
   // Check for some possible erroneous addresses:
   netAddressBits nAddr = htonl(addr);
@@ -663,71 +694,25 @@ Boolean loopbackWorks = 1;
 
 netAddressBits ourIPAddress(UsageEnvironment& env) {
   static netAddressBits ourAddress = 0;
-  int sock = -1;
-  struct in_addr testAddr;
 
   if (ReceivingInterfaceAddr != INADDR_ANY) {
     // Hack: If we were told to receive on a specific interface address, then 
     // define this to be our ip address:
     ourAddress = ReceivingInterfaceAddr;
   }
-
+  if (g_GroupSockupdateIpaddr == 0) {
+    g_GroupSockupdateIpaddr = 1;
+    ourAddress = 0;
+  }
   if (ourAddress == 0) {
     // We need to find our source address
     struct sockaddr_in fromAddr;
     fromAddr.sin_addr.s_addr = 0;
-
+    loopbackWorks = 0; // until we learn otherwise
     // Get our address by sending a (0-TTL) multicast packet,
     // receiving it, and looking at the source address used.
     // (This is kinda bogus, but it provides the best guarantee
     // that other nodes will think our address is the same as we do.)
-    do {
-      loopbackWorks = 0; // until we learn otherwise
-
-#ifndef DISABLE_LOOPBACK_IP_ADDRESS_CHECK
-      testAddr.s_addr = our_inet_addr("228.67.43.91"); // arbitrary
-      Port testPort(15947); // ditto
-
-      sock = setupDatagramSocket(env, testPort);
-      if (sock < 0) break;
-
-      if (!socketJoinGroup(env, sock, testAddr.s_addr)) break;
-
-      unsigned char testString[] = "hostIdTest";
-      unsigned testStringLength = sizeof testString;
-
-      if (!writeSocket(env, sock, testAddr, testPort.num(), 0,
-		       testString, testStringLength)) break;
-
-      // Block until the socket is readable (with a 5-second timeout):
-      fd_set rd_set;
-      FD_ZERO(&rd_set);
-      FD_SET((unsigned)sock, &rd_set);
-      const unsigned numFds = sock+1;
-      struct timeval timeout;
-      timeout.tv_sec = 5;
-      timeout.tv_usec = 0;
-      int result = select(numFds, &rd_set, NULL, NULL, &timeout);
-      if (result <= 0) break;
-
-      unsigned char readBuffer[20];
-      int bytesRead = readSocket(env, sock,
-				 readBuffer, sizeof readBuffer,
-				 fromAddr);
-      if (bytesRead != (int)testStringLength
-	  || strncmp((char*)readBuffer, (char*)testString, testStringLength) != 0) {
-	break;
-      }
-
-      // We use this packet's source address, if it's good:
-      loopbackWorks = !badAddressForUs(fromAddr.sin_addr.s_addr);
-#endif
-    } while (0);
-
-    if (sock >= 0) {
-      socketLeaveGroup(env, sock, testAddr.s_addr);
-      closeSocket(sock);
-    }
 
     if (!loopbackWorks) do {
 #if 0
@@ -759,21 +744,22 @@ netAddressBits ourIPAddress(UsageEnvironment& env) {
       // Assign the address that we found to "fromAddr" (as if the 'loopback' method had worked), to simplify the code below: 
       fromAddr.sin_addr.s_addr = addr;
 #else
-      struct netif *netif = NULL;
-#if (CONFIG_APP_HI3861_WIFI_SUPPORT == 1)
-      extern struct netif hi3861l_netif[2];
-      netif = &hi3861l_netif[0];
-      if (netif && !ip_addr_isany(ip_2_ip4(&netif->ip_addr))) {
-        fromAddr.sin_addr.s_addr = inet_addr(ipaddr_ntoa((ip4_addr_t *)ip_2_ip4(&netif->ip_addr)));
-      }
+    rvm_dev_t *dev = NULL;
+    ip_addr_t ipaddr;
+    ip_addr_t netmask;
+    ip_addr_t gw;
+#if (CONFIG_APP_ETHERNET_SUPPORT == 1)
+    dev = rvm_hal_device_find("eth", 0);
+#elif (CONFIG_APP_WIFI_SUPPORT == 1)
+    dev = rvm_hal_device_find("wifi", 0);
+#else
+    dev = rvm_hal_device_find("eth", 0);
 #endif
-#if (CONFIG_APP_ETHERNET_SUPPORT ==1)
-      extern struct netif xnetif;
-      netif = &xnetif;
-      if (netif && !ip_addr_isany(ip_2_ip4(&netif->ip_addr))) {
-        fromAddr.sin_addr.s_addr = inet_addr(ipaddr_ntoa((ip4_addr_t *)ip_2_ip4(&netif->ip_addr)));
-      }
-#endif
+    if (dev != NULL) {
+        if (rvm_hal_net_get_ipaddr(dev, &ipaddr, &netmask, &gw) == 0) {
+            fromAddr.sin_addr.s_addr = inet_addr(ipaddr_ntoa((ip4_addr_t *)ip_2_ip4(&ipaddr)));
+        }
+    }
 #endif
     } while (0);
 

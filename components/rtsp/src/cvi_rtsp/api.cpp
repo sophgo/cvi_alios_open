@@ -44,7 +44,7 @@ int CVI_RTSP_Create(CVI_RTSP_CTX **ctx, CVI_RTSP_CONFIG *config)
 	if (env == nullptr) {
 		SYSLOG(LOG_ERR, "fail to create UsageEnvironment server");
 	}
-	
+
 	CVI_RTSP *server = CVI_RTSP::createNew(env, config);
 	if (server == nullptr) {
 		SYSLOG(LOG_ERR, "fail to create rtsp server");
@@ -58,6 +58,12 @@ int CVI_RTSP_Create(CVI_RTSP_CTX **ctx, CVI_RTSP_CONFIG *config)
 	(*ctx)->scheduler = (void *)scheduler;
 
 	memcpy(&((*ctx)->config), config, sizeof(CVI_RTSP_CONFIG));
+
+	// outBufMaxSize controls the RTP output buffer capacity; 0 falls back to 200KB default.
+	// Large I-frames (4K, high bitrate, complex scenes) may exceed this and get truncated.
+	OutPacketBuffer::maxSize = config->outBufMaxSize > 0
+		? config->outBufMaxSize
+		: 200 * 1024;
 
 	return 0;
 }
@@ -98,7 +104,7 @@ int CVI_RTSP_Start(CVI_RTSP_CTX *ctx)
 {
 	std::lock_guard<std::mutex> lock(mutex);
 	pthread_attr_t attr;
-
+	struct sched_param param;
 	if (ctx == nullptr) {
 		SYSLOG(LOG_ERR, "nullptr ctx");
 		return -1;
@@ -108,7 +114,9 @@ int CVI_RTSP_Start(CVI_RTSP_CTX *ctx)
 		return 0;
 	}
 	pthread_attr_init(&attr);
-	pthread_attr_setstacksize(&attr, 10*1024);
+	param.sched_priority = 31;
+	pthread_attr_setschedparam(&attr, &param);
+	pthread_attr_setstacksize(&attr, 15*1024);
 	if (0 > pthread_create(&(ctx->worker), &attr, rtspThread, (void *)ctx)) {
 		SYSLOG(LOG_ERR, "rtsp worker create fail, %s", strerror(errno));
 		return -1;
@@ -256,4 +264,9 @@ int CVI_RTSP_SetListener(CVI_RTSP_CTX *ctx, CVI_RTSP_STATE_LISTENER *listener)
 	server->setListener(listener->onConnect, listener->argConn, listener->onDisconnect, listener->argDisconn);
 
 	return 0;
+}
+
+int CVI_RTSP_GetOutBufMaxSize(void)
+{
+	return OutPacketBuffer::maxSize;
 }

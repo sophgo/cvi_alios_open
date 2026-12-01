@@ -224,7 +224,11 @@ static void dumpsys_cmd(char *buf, int len, int argc, char **argv)
         dumpsys_mm_info_func(0);
     }
     else if (0 == strcmp(argv[1], "mm_info_resv")) {
-        dumpsys_mm_info_func_resv(0);
+        /* KMM_ERROR_LOCKED is deliberate, see worklog [B4]: passing 0 would
+         * enter the mm critical section (irqs off) and the dump helpers' sink
+         * hits the irq-context printf rejection loop.  LOCKED skips the lock
+         * and goes through printk instead. */
+        dumpsys_mm_info_func_resv(KMM_ERROR_LOCKED);
     }
 #endif
 }
@@ -270,6 +274,7 @@ static void task_btn(char *buf, int32_t len, int32_t argc, char **argv)
 #if (RHINO_CONFIG_MM_DEBUG > 0)
 extern uint32_t dumpsys_mm_leakcheck(uint32_t call_cnt, int32_t query_index);
 extern uint32_t dumpsys_mm_leakcheck_resv(uint32_t call_cnt, int32_t query_index);
+extern uint8_t g_mmlk_cnt;
 static void mem_leak(char *buf, int32_t len, int32_t argc, char **argv)
 {
     static int call_cnt = 0;
@@ -286,6 +291,15 @@ static void mem_leak(char *buf, int32_t len, int32_t argc, char **argv)
     } else {
         call_cnt++;
         printf("\r\nAdd tag %d when malloc\r\n", call_cnt);
+    }
+
+    /* Resolve the tag ONCE here: both heaps share the single g_mmlk_cnt
+     * counter.  If each dumpsys_mm_leakcheck() call re-resolved it, the main
+     * heap call would bump g_mmlk_cnt first and the resv call would then dump
+     * the freshly-set tag, which no allocation carries yet -> always empty. */
+    if (query_index < 0) {
+        query_index = g_mmlk_cnt;          /* dump blocks allocated since this tag */
+        g_mmlk_cnt = (uint8_t)call_cnt;    /* stamp new allocations from now on */
     }
 
     dumpsys_mm_leakcheck(call_cnt, query_index);

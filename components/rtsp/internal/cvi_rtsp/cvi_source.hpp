@@ -4,6 +4,8 @@
 #include <GroupsockHelper.hh>
 #include <FramedSource.hh>
 #include <posix/timer.h>
+#include <pthread.h>
+
 
 class CVI_Source: public FramedSource {
     public:
@@ -26,6 +28,7 @@ class CVI_Source: public FramedSource {
         void deliverFrame();
 
     private:
+        pthread_mutex_t _mutex;
         sem_t _sem;
         u_int8_t *_buf;
         size_t _bufSize;
@@ -41,7 +44,7 @@ CVI_Source* CVI_Source::createNew(UsageEnvironment& env)
 
 CVI_Source::CVI_Source(UsageEnvironment& env) : FramedSource(env)
 {
-
+    pthread_mutex_init(&_mutex, NULL);
     sem_init(&_sem, 0, 0);
     _eventTriggerId = envir().taskScheduler().createEventTrigger(deliverFrame0);
     _buf = NULL;
@@ -56,6 +59,7 @@ CVI_Source::~CVI_Source()
 
 void CVI_Source::setBuf(u_int8_t *buf, size_t size)
 {
+    pthread_mutex_lock(&_mutex);
     if (size > 4 && buf[0] == 0 && buf[1] == 0 && buf[2] == 0 && buf[3] == 1) {
         _bufSize = size - 4;
         _buf = buf + 4;
@@ -63,6 +67,7 @@ void CVI_Source::setBuf(u_int8_t *buf, size_t size)
         _bufSize = size;
         _buf = buf;
     }
+    pthread_mutex_unlock(&_mutex);
 }
 
 size_t CVI_Source::getBufLeft()
@@ -85,7 +90,7 @@ void CVI_Source::deliverFrame()
         sem_post(&_sem);
         return;
     }
-
+    pthread_mutex_lock(&_mutex);
     u_int8_t *newFrameDataStart = _buf;
     unsigned newFrameSize = _bufSize;
 
@@ -106,7 +111,7 @@ void CVI_Source::deliverFrame()
     } else {
         _bufSize = 0;
     }
-
+    pthread_mutex_unlock(&_mutex);
     sem_post(&_sem);
     FramedSource::afterGetting(this);
 }

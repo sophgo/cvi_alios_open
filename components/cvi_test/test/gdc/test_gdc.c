@@ -62,6 +62,9 @@ CVI_VOID SAMPLE_COMM_SYS_Exit(void)
 #define HW_MESH_SIZE 8
 #define MESH_NUM_ATILE (TILESIZE / HW_MESH_SIZE) // how many mesh in A TILE
 
+#define VI_MESH_FILE_NAME SD_FATFS_MOUNTPOINT"/vi_ldc_mesh_0_0.bin"
+#define VPSS_MESH_FILE_NAME SD_FATFS_MOUNTPOINT"/vpss_ldc_mesh_0_0.bin"
+
 typedef struct COORD2D_INT_HW {
 	CVI_U8 xcor[3]; // s13.10, 24bit
 } __attribute__((packed)) COORD2D_INT_HW;
@@ -124,7 +127,7 @@ static CVI_S32 test_gdc_config_video_frame(SIZE_S size, PIXEL_FORMAT_E PixelFmt,
 	}
 
 #if GDC_FUNC_TEST_DEBUG
-	printf("phy addr(%#lx, %#lx, %#lx)\n", pstVideoFrame->stVFrame.u64PhyAddr[0]
+	printf("phy addr(%#llx, %#llx, %#llx)\n", pstVideoFrame->stVFrame.u64PhyAddr[0]
 		, pstVideoFrame->stVFrame.u64PhyAddr[1], pstVideoFrame->stVFrame.u64PhyAddr[2]);
 
 	printf("u32Stride(%d, %d, %d)\n", pstVideoFrame->stVFrame.u32Stride[0]
@@ -160,7 +163,7 @@ static CVI_S32 test_gdc_load_frame(CVI_CHAR *name, SIZE_S size_in
 			//, pstDestVideoFrame->stVFrame.u32Length[i]);
 
 #if GDC_FUNC_TEST_DEBUG
-		printf("phy addr(%#lx, vir addr(%p), len:%d\n", pstDestVideoFrame->stVFrame.u64PhyAddr[i]
+		printf("phy addr(%#llx, vir addr(%p), len:%d\n", pstDestVideoFrame->stVFrame.u64PhyAddr[i]
 			, pstDestVideoFrame->stVFrame.pu8VirAddr[i], pstDestVideoFrame->stVFrame.u32Length[i]);
 #endif
 		if (i == 0) {
@@ -212,7 +215,7 @@ CVI_S32 SAMPLE_COMM_FRAME_SaveToFile(const CVI_CHAR *filename, VIDEO_FRAME_INFO_
 		pstVideoFrame->stVFrame.pu8VirAddr[i] = (CVI_U8 *)pstVideoFrame->stVFrame.u64PhyAddr[i];
 			//= CVI_SYS_Mmap(pstVideoFrame->stVFrame.u64PhyAddr[i], pstVideoFrame->stVFrame.u32Length[i]);
 
-		printf("plane(%d): paddr(%#lx) vaddr(%p) stride(%d)\n",
+		printf("plane(%d): paddr(%#llx) vaddr(%p) stride(%d)\n",
 			   i, pstVideoFrame->stVFrame.u64PhyAddr[i],
 			   pstVideoFrame->stVFrame.pu8VirAddr[i],
 			   pstVideoFrame->stVFrame.u32Stride[i]);
@@ -247,7 +250,7 @@ void test_gdc_begain_job(int32_t argc, char **argv)
 	CVI_U64 u64OutPhyAddr;
 	CVI_U8 *pu8OutVirtAddr;
 	VB_CAL_CONFIG_S stVbOutCalConfig;
-	LDC_ATTR_S stLDCAttr = {CVI_TRUE, 50, 50, 50, 0, 0, 200};
+	LDC_ATTR_S stLDCAttr = {CVI_TRUE, 50, 50, 50, 0, 0, 200, {0}};
 	CVI_BOOL LDCEnable = CVI_TRUE;
 	CVI_U64 u64PhyAddr;
 	CVI_VOID *pVirAddr;
@@ -307,7 +310,7 @@ void test_gdc_begain_job(int32_t argc, char **argv)
 
 	u64OutPhyAddr = CVI_VB_Handle2PhysAddr(vbOutBlk);
 	if (0 == u64OutPhyAddr) {
-		printf("CVI_VB_Handle2PhyAddr fail, u32OutPhyAddr:0x%lx\n", u64OutPhyAddr);
+		printf("CVI_VB_Handle2PhyAddr fail, u32OutPhyAddr:0x%llx\n", u64OutPhyAddr);
 		goto EXIT2;
 	}
 
@@ -494,7 +497,7 @@ void test_gdc_enable_ldc(int32_t argc, char **argv)
 	CVI_S32 ret;
 	VI_PIPE ViPipe = 0;
 	VI_CHN ViChn = 0;
-	LDC_ATTR_S stLDCAttr = {CVI_TRUE, 50, 50, 50, 0, 0, 200};
+	LDC_ATTR_S stLDCAttr = {CVI_TRUE, 50, 50, 50, 0, 0, 200, {0}};
 	VI_LDC_ATTR_S stViLDCAttr;
 	VPSS_LDC_ATTR_S stVpssLDCAttr;
 	LOG_LEVEL_CONF_S stConf;
@@ -513,7 +516,7 @@ void test_gdc_enable_ldc(int32_t argc, char **argv)
 		enModId = CVI_ID_VPSS;
 
 	stConf.enModId = CVI_ID_GDC;
-	stConf.s32Level = CVI_DBG_DEBUG;
+	stConf.s32Level = CVI_DBG_ERR;
 	CVI_LOG_SetLevelConf(&stConf);
 
 	if (enModId == CVI_ID_VI) {
@@ -535,12 +538,103 @@ void test_gdc_enable_ldc(int32_t argc, char **argv)
 	printf("mod:%d SetChnLDCAttr OK\n", enModId);
 }
 
+void test_gdc_load_ldc_mesh(int32_t argc, char **argv)
+{
+	CVI_S32 ret;
+	LOG_LEVEL_CONF_S stConf;
+	MOD_ID_E enModId;
+	MESH_DUMP_ATTR_S MeshDumpAttr;
+	LDC_ATTR_S stLDCAttr = {0};
+
+	if (argc == 2)
+		enModId = atoi(argv[1]);
+	if (argc != 2 || enModId < 0 || enModId > 1) {
+		printf("invailed param\n");
+		printf("usage: %s [mod:0(VI)/1(VPSS)]\n", argv[0]);
+		return;
+	}
+	if (enModId == 0)
+		enModId = CVI_ID_VI;
+	else if (enModId == 1)
+		enModId = CVI_ID_VPSS;
+
+	stConf.enModId = CVI_ID_GDC;
+	stConf.s32Level = CVI_DBG_ERR;
+	CVI_LOG_SetLevelConf(&stConf);
+
+	MeshDumpAttr.enModId = enModId;
+	if (enModId == CVI_ID_VI) {
+		snprintf(MeshDumpAttr.binFileName, 128, VI_MESH_FILE_NAME);
+		MeshDumpAttr.viMeshAttr.chn = 0;
+		ret = CVI_GDC_LoadMesh(&MeshDumpAttr, &stLDCAttr);
+	} else if (enModId == CVI_ID_VPSS) {
+		snprintf(MeshDumpAttr.binFileName, 128, VPSS_MESH_FILE_NAME);
+		MeshDumpAttr.vpssMeshAttr.grp = 0;
+		MeshDumpAttr.vpssMeshAttr.chn = 0;
+		ret = CVI_GDC_LoadMesh(&MeshDumpAttr, &stLDCAttr);
+	} else {
+		ret = -1;
+	}
+
+	if (ret) {
+		printf("mod:%d CVI_GDC_LoadMesh failed, ret:0x%x\n", enModId, ret);
+		return;
+	}
+
+	printf("mod:%d CVI_GDC_LoadMesh OK\n", enModId);
+}
+
+void test_gdc_dump_ldc_mesh(int32_t argc, char **argv)
+{
+	CVI_S32 ret;
+	LOG_LEVEL_CONF_S stConf;
+	MOD_ID_E enModId;
+	MESH_DUMP_ATTR_S MeshDumpAttr;
+
+	if (argc == 2)
+		enModId = atoi(argv[1]);
+	if (argc != 2 || enModId < 0 || enModId > 1) {
+		printf("invailed param\n");
+		printf("usage: %s [mod:0(VI)/1(VPSS)]\n", argv[0]);
+		return;
+	}
+	if (enModId == 0)
+		enModId = CVI_ID_VI;
+	else if (enModId == 1)
+		enModId = CVI_ID_VPSS;
+
+	stConf.enModId = CVI_ID_GDC;
+	stConf.s32Level = CVI_DBG_ERR;
+	CVI_LOG_SetLevelConf(&stConf);
+
+	MeshDumpAttr.enModId = enModId;
+	if (enModId == CVI_ID_VI) {
+		snprintf(MeshDumpAttr.binFileName, 128, VI_MESH_FILE_NAME);
+		MeshDumpAttr.viMeshAttr.chn = 0;
+		ret = CVI_GDC_DumpMesh(&MeshDumpAttr);
+	} else if (enModId == CVI_ID_VPSS) {
+		snprintf(MeshDumpAttr.binFileName, 128, VPSS_MESH_FILE_NAME);
+		MeshDumpAttr.vpssMeshAttr.grp = 0;
+		MeshDumpAttr.vpssMeshAttr.chn = 0;
+		ret = CVI_GDC_DumpMesh(&MeshDumpAttr);
+	} else {
+		ret = -1;
+	}
+
+	if (ret) {
+		printf("mod:%d CVI_GDC_DumpMesh failed, ret:0x%x\n", enModId, ret);
+		return;
+	}
+
+	printf("mod:%d CVI_GDC_DumpMesh OK\n", enModId);
+}
+
 void gdc_gen_mesh(int32_t argc, char **argv)
 {
 	int ret;
 	CVI_U64 u64PhyAddr;
 	CVI_VOID *pVirAddr;
-	LDC_ATTR_S stLDCAttr = {CVI_TRUE, 50, 50, 50, 0, 0, 200};
+	LDC_ATTR_S stLDCAttr = {CVI_TRUE, 50, 50, 50, 0, 0, 200, {0}};
 
 	ret = CVI_GDC_GenLDCMesh(320, 240, &stLDCAttr, "ldc_user", &u64PhyAddr, &pVirAddr);
 	if (ret)
@@ -553,4 +647,6 @@ void gdc_gen_mesh(int32_t argc, char **argv)
 ALIOS_CLI_CMD_REGISTER(test_gdc_begain_job, test_gdc_begain_job, test_gdc_begain_job)
 ALIOS_CLI_CMD_REGISTER(test_gdc_enable_rot, test_gdc_enable_rot, test_gdc_enable_rot)
 ALIOS_CLI_CMD_REGISTER(test_gdc_enable_ldc, test_gdc_enable_ldc, test_gdc_enable_ldc)
+ALIOS_CLI_CMD_REGISTER(test_gdc_load_ldc_mesh, test_gdc_load_ldc_mesh, test_gdc_load_ldc_mesh)
+ALIOS_CLI_CMD_REGISTER(test_gdc_dump_ldc_mesh, test_gdc_dump_ldc_mesh, test_gdc_dump_ldc_mesh)
 ALIOS_CLI_CMD_REGISTER(gdc_gen_mesh, gdc_gen_mesh, gdc_gen_mesh)

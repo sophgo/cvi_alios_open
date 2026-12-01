@@ -1,0 +1,69 @@
+RELEASE_TURNKEY_SOLUTION=(
+	"smart_doorbell"
+)
+
+RELEASE_TURNKEY_PROJECT=(
+	"turnkey"
+)
+
+RELEASE_TURNKEY_CHIP=(
+	"cv181xx"
+)
+
+RELEASE_SOLUTION_ARRAY=(
+	"smart_doorbell"
+	"smart_doorbell"
+	"smart_doorbell"
+	"SmartPad"
+	"SmartPad"
+	"usb_cam"
+)
+
+RELEASE_PROJECT_ARRAY=(
+	"turnkey_qfn"
+	"turnkey_bga"
+	"turnkey"
+	"turnkey"
+	"ruixiang"
+	"turnkey"
+)
+
+RELEASE_CHIP_ARRAY=(
+	"cv181xx"
+	"cv181xx"
+	"cv181xx"
+	"cv181xx"
+	"cv181xx"
+	"cv181xx"
+)
+
+RELEASE_DELETE_FILE_PATH=(
+	"solutions/helloworld/package.fc.yaml"
+)
+
+DEPEND_MMFSDK_DIRS=(
+	"cvi_tpu"
+	"cvi_middleware"
+	"cvi_osdrv"
+	"tdl_sdk"
+	"cvi_json_c"
+	"cvi_miniz"
+)
+
+DEPEND_MMFSDK_DIRS_INCLUDE_COPY=(
+	"0"
+	"1"
+	"0"
+	"0"
+)
+
+DEPEND_CVIMMF_SDK_EXTRA_INCLUDE=(
+	"common/uapi"
+	"chip/<CVI_SOC_NAME>/uapi"
+	"common/kapi"
+)
+
+DEPEND_COMPONENTS_DIRS=(
+	"rtsp"
+	"fdk_aac"
+)

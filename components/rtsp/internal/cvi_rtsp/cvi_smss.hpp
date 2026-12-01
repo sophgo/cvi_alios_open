@@ -104,8 +104,6 @@ CVI_ServerMediaSubsession::CVI_ServerMediaSubsession(UsageEnvironment& env, floa
     // HACK
     // by live555 spec, seek & pause only support in single client mode
     _reuseFirstSource = false;
-
-    OutPacketBuffer::maxSize = 600000;
 }
 
 CVI_ServerMediaSubsession::~CVI_ServerMediaSubsession()
@@ -194,17 +192,23 @@ int CVI_ServerMediaSubsession::writeData(uint8_t *data, uint32_t size)
         return 1;
     }
 
-    std::lock_guard<std::mutex> lock(_mutex);
+
     if (_mediaSource == NULL) {
+        return 1;
+    } else if(_mediaSource->isCloseed()) {
         return 1;
     }
 
+    std::lock_guard<std::mutex> lock(_mutex);
     _mediaSource->setBuf(data, size);
     while (!_mediaSource->isCloseed() && _mediaSource->getBufLeft()) {
         SignalNewFrameData(&(envir().taskScheduler()), _mediaSource);
         _mediaSource->bufferRelease();
     }
-
+    int referenceCount = fParentSession->referenceCount();
+    if (_mediaSource->isCloseed() && referenceCount == 0) {
+        _mediaSource = nullptr;
+    }
     return 0;
 }
 
@@ -215,6 +219,7 @@ void CVI_ServerMediaSubsession::deleteStream(unsigned clientSessionId, void*& st
     // when referenceCount = 1
     // means only one connect left, we have to close stream
     if (referenceCount == 1 && _mediaSource != nullptr) {
+        _start = false;
         _mediaSource->closeStream();
     }
 
@@ -222,11 +227,5 @@ void CVI_ServerMediaSubsession::deleteStream(unsigned clientSessionId, void*& st
         _teardown(referenceCount - 1, _teardownArg);
     }
 
-    std::lock_guard<std::mutex> lock(_mutex);
     OnDemandServerMediaSubsession::deleteStream(clientSessionId, streamToken);
-
-    if (referenceCount == 1) {
-        _start = false;
-        _mediaSource = nullptr;
-    }
 }

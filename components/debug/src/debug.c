@@ -25,7 +25,6 @@ void aos_debug_mm_overview(int32_t (*print_func)(const char *fmt, ...))
     BT_PRINT bt_printf = print_func ?  print_func : printf;
 
     debug_mm_overview(bt_printf);
-    debug_mm_overview_resv(bt_printf);
 }
 
 void aos_debug_task_overview(int32_t (*print_func)(const char *fmt, ...))
@@ -98,7 +97,7 @@ void aos_debug_total_cpu_usage_show(void)
 }
 #endif
 
-void aos_debug_fatal_error(kstat_t err, char *file, int32_t line)
+void aos_debug_fatal_error(int err, char *file, int32_t line)
 {
     debug_fatal_error(err, file, line);
 }

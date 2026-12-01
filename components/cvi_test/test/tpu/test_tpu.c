@@ -211,6 +211,8 @@ int cvi_tpu_tdma_test_001(void)
 
 void cvi_tpu_test(int32_t argc, char **argv)
 {
+	cvi_tpu_init();
+
 	if (2 != argc) {
 		aos_cli_printf("para error\r\n");
 	} else if (1 == atoi(argv[1])) {

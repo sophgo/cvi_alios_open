@@ -1,0 +1,121 @@
+## 第一部分： 基础信息
+name: cvi_tdl                                       # <必选项> 包名称 （符合C语言变量命名规则），长度少于等于64字节
+version: v0.0.1                                     # <必选项> 组件版本号
+description: Cvitek TDL SDK v2 (tdl_sdk opencv_remove branch) for AliOS, cv190x (phobos3). # <必选项> 建议至少20字以上
+type: common                                        # <必选项> 组件类型，为：solution, chip, board, common, sdk
+tag: 核心模块                                        # <可选项> 组件分类，缺省值： ''
+keywords:                                           # <可选项> 标签，会影响到组件被搜索的效果，合理的标签很重要
+  - base
+  - tdl
+license: Copyright (C) Cvitek Co., Ltd. 2019-2020. All rights reserved. # <可选项> 源代码的许可证，要确保所有代码、文件的许可证不冲突。如：MIT，Apache license v2.0，BSD
+
+## 第二部分：依赖信息
+# 与 v1 cvi_tdl 一致：芯片相关依赖（cv190x_mw_*、vpss、cvi_runtime/cvi_kernel/cvi_math、cvi_tpu_drv）
+# 由 solution 的 customization 列出，本组件不绑定具体芯片。
+# stb 由 tdl_sdk/3rdparty/stb 自带（image_codec.cpp，符号全 static），不依赖 components/stb。
+depends:
+  - aos: develop
+
+## 第四部分：编译连接信息
+build_config:
+  cflag: '-Wno-error'
+  # 与 tdl_sdk CMakeLists.txt 的 CMAKE_CXX_INIT 对齐（riscv 默认 char 无符号，Linux 构建显式 -fsigned-char）
+  cxxflag: '-std=gnu++14 -fsigned-char -Wno-error'
+  include:
+    - tdl_sdk/include/c_apis                        # 对外只暴露 C API：tdl_sdk.h / tdl_types.h / tdl_utils.h ...
+    - tdl_sdk/include                               # tdl_model_def.h 引用 "nn/tdl_model_list.h"
+    - tdl_sdk/sample/c/utils                        # meta_visualize.h（CONFIG_TDL_SAMPLE_UTILS）
+
+  internal_include:
+    - 3rd_party/nlohmannjson                        # <json.hpp>，v3.9.1，同 Linux 构建
+    - 3rd_party/eigen-3.3.7/include/eigen3          # Eigen 3.3.7，同 Linux 构建
+    - tdl_sdk/3rdparty/stb                          # stb_image / stb_image_write
+
+    - tdl_sdk/include
+    - tdl_sdk/include/framework
+    - tdl_sdk/include/components
+    - tdl_sdk/include/nn
+
+    - tdl_sdk/src/app
+    - tdl_sdk/src/c_apis/include
+    - tdl_sdk/src/components
+    - tdl_sdk/src/components/nn
+    - tdl_sdk/src/components/tracker
+    - tdl_sdk/src/components/cv/motion_detect
+    - tdl_sdk/src/components/cv/intrusion_detect
+
+  # 首轮最小闭包：nn 只开 object_detection；DISABLE_* 对应 tdl_sdk build_config.yaml 的 ENABLE_*，
+  # 由 tdl_model_factory_internal.cpp / tdl_core.cpp 识别。要加模型：去掉对应 DISABLE_*，并在下面加源码目录。
+  define:
+    # newlib 的 libstdc++ 没有 std::round/std::log1p，gnu++14 下让 Eigen 用全局 C 数学函数
+    EIGEN_HAS_CXX11_MATH: 0
+    DISABLE_APP_PIPELINE: 1
+    DISABLE_AUDIO_CLASSIFICATION: 1
+    DISABLE_FACE_ATTRIBUTE: 1
+    DISABLE_FACE_DETECTION: 1
+    DISABLE_FACE_LANDMARK: 1
+    DISABLE_FEATURE_EXTRACT: 1
+    DISABLE_IMAGE_CLASSIFICATION: 1
+    DISABLE_KEYPOINTS_DETECTION: 1
+    DISABLE_LICENSE_PLATE_RECOGNITION: 1
+    DISABLE_OBJECT_TRACKING: 1
+    DISABLE_SEGMENTATION: 1
+    DISABLE_SPEECH_RECOGNITION: 1
+
+# 参照 tdl_sdk src/*/CMakeLists.txt 的 CV190X 分支（无 OpenCV）。
+# 不编：opencv_image / opencv_preprocessor / pose_helper / e2e_vad、bm*/llm、tracker/sot、pipeline、app、
+# tdl_ex 及其依赖（network / media_analysis / audio / video_decoder / snapshot / matcher）。
+source_file:
+  # framework
+  - tdl_sdk/src/framework/common/model_output_types.cpp
+  - tdl_sdk/src/framework/image/base_image.cpp
+  - tdl_sdk/src/framework/image/image_codec.cpp
+  - tdl_sdk/src/framework/image/image_factory.cpp
+  - tdl_sdk/src/framework/image/vpss_image.cpp
+  - tdl_sdk/src/framework/memory/base_memory_pool.cpp
+  - tdl_sdk/src/framework/memory/cpu_memory_pool.cpp
+  - tdl_sdk/src/framework/memory/cvi_memory_pool.cpp
+  - tdl_sdk/src/framework/memory/memory_pool_factory.cpp
+  - tdl_sdk/src/framework/model/base_model.cpp
+  - tdl_sdk/src/framework/net/base_net.cpp
+  - tdl_sdk/src/framework/net/net_factory.cpp
+  - tdl_sdk/src/framework/net/cvi_net.cpp
+  - tdl_sdk/src/framework/preprocess/base_preprocessor.cpp
+  - tdl_sdk/src/framework/preprocess/vpss_preprocessor.cpp
+  - tdl_sdk/src/framework/tensor/base_tensor.cpp
+  - tdl_sdk/src/framework/utils/common_utils.cpp
+  - tdl_sdk/src/framework/utils/frame_dump.cpp
+  - tdl_sdk/src/framework/utils/image_alignment.cpp
+  - tdl_sdk/src/framework/utils/image_draw.cpp
+  - tdl_sdk/src/framework/utils/profiler.cpp
+
+  # nn
+  - tdl_sdk/src/components/nn/factory/*.cpp
+  - tdl_sdk/src/components/nn/utils/*.cpp
+  - tdl_sdk/src/components/nn/object_detection/*.cpp
+  - tdl_sdk/src/components/nn/depth_estimation/*.cpp   # 工厂直接引用 Stereo，没有 DISABLE_* 守卫
+
+  # tdl_core.cpp / tdl_utils.cpp 非 pipeline 部分直接引用的组件
+  - tdl_sdk/src/components/tracker/*.cpp
+  - tdl_sdk/src/components/tracker/mot/*.cpp
+  - tdl_sdk/src/components/tracker/utils/*.cpp
+  - tdl_sdk/src/components/cv/intrusion_detect/*.cpp
+  - tdl_sdk/src/components/cv/motion_detect/common/ccl.cpp
+  - tdl_sdk/src/components/encoder/image_encoder/*.cpp
+  - tdl_sdk/src/components/encoder/vi_encoder/*.cpp
+
+  # c_apis（core，不含 tdl_ex.cpp）
+  - tdl_sdk/src/c_apis/src/tdl_core.cpp
+  - tdl_sdk/src/c_apis/src/tdl_utils.cpp
+
+  # sample 画框/存图工具：用到 tdl 内部头文件，只能在组件内编译（同 Linux 的 sample utils 库）
+  - tdl_sdk/sample/c/utils/meta_visualize.cpp ? <CONFIG_TDL_SAMPLE_UTILS>
+
+  # 板端回归（tests/regression/reg_daily_det.cpp 的 AliOS 版，CLI 命令 tdl_reg）：用到 tdl 内部头文件，同样只能在组件内编译
+  - alios/tdl_regression.cpp ? <CONFIG_TDL_REGRESSION>
+
+## 第五部分：配置信息
+def_config:
+  CONFIG_ALIOS: 1
+  CONFIG_TDL_SAMPLE_UTILS: 0                     # sample solution 置 1
+  CONFIG_TDL_REGRESSION: 0                       # 板端回归命令 tdl_reg，sample solution 置 1

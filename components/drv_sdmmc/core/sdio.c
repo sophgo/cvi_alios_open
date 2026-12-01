@@ -839,34 +839,6 @@ status_t SDIO_HostInit(sdio_card_t *card)
 {
     assert(card);
 
-    uint32_t idx;
-
-#ifdef CONFIG_CSI_V2
-    if (card->host.base == (SDIF_TYPE*)DW_SDIO0_BASE) {
-        idx = 0;
-    } 
-#ifdef DW_SDIO1_BASE
-    else if (card->host.base == (SDIF_TYPE*)DW_SDIO1_BASE) {
-        idx = 1;
-    } 
-#endif
-
-#else
-
-    if (card->host.base == (SDIF_TYPE*)CSKY_SDIO0_BASE) {
-        idx = 0;
-    } 
-#ifdef CSKY_SDIO1_BASE
-    else if (card->host.base == (SDIF_TYPE*)CSKY_SDIO1_BASE) {
-        idx = 1;
-    } 
-#endif
-#endif
-    else {
-        return kStatus_InvalidArgument;
-    }
-    SDMMCHOST_BindingSDIF(&(card->host), idx);
-
     if ((!card->isHostReady) && SDMMCHOST_Init(&(card->host), (void *)(card->usrParam.cd)) != kStatus_Success) {
         return kStatus_Fail;
     }

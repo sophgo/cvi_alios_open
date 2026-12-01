@@ -227,10 +227,10 @@ void RTPInterface::clearServerRequestAlternativeByteHandler(UsageEnvironment& en
 
 Boolean RTPInterface::sendPacket(unsigned char* packet, unsigned packetSize) {
   Boolean success = True; // we'll return False instead if any of the sends fail
-
+#if (CONFIG_RTSP_SUPPORT_UDP == 1)
   // Normal case: Send as a UDP packet:
   if (!fGS->output(envir(), packet, packetSize)) success = False;
-
+#endif
   // Also, send over each of our TCP sockets:
   tcpStreamRecord* nextStream;
   for (tcpStreamRecord* stream = fTCPStreams; stream != NULL; stream = nextStream) {
@@ -351,9 +351,7 @@ Boolean RTPInterface::sendRTPorRTCPPacketOverTCP(u_int8_t* packet, unsigned pack
 
     return True;
   } while (0);
-
   fprintf(stderr, "sendRTPorRTCPPacketOverTCP: failed! (errno %d)\n", envir().getErrno()); fflush(stderr);
-
   return False;
 }
 
@@ -365,7 +363,6 @@ Boolean RTPInterface::sendDataOverTCP(int socketNum, u_int8_t const* data, unsig
   int sendResult = send(socketNum, (char const*)data, dataSize, 0/*flags*/);
   if (sendResult < (int)dataSize) {
     // The TCP send() failed - at least partially.
-
     unsigned numBytesSentSoFar = sendResult < 0 ? 0 : (unsigned)sendResult;
     if (numBytesSentSoFar > 0 || (forceSendToSucceed && envir().getErrno() == EAGAIN)) {
       // The OS's TCP send buffer has filled up (because the stream's bitrate has exceeded
@@ -386,16 +383,19 @@ Boolean RTPInterface::sendDataOverTCP(int socketNum, u_int8_t const* data, unsig
 #ifdef DEBUG_RECEIVE
 	fprintf(stderr, "sendDataOverTCP: blocking send() failed (delivering %d bytes out of %d); closing socket %d\n", sendResult, numBytesRemainingToSend, socketNum); fflush(stderr);
 #endif
-	removeStreamSocket(socketNum, 0xFF);
-	return False;
+	//removeStreamSocket(socketNum, 0xFF);
+	return True;//放弃这包不进行重发
       }
-      makeSocketNonBlocking(socketNum);
+      //makeSocketNonBlocking(socketNum);
 
       return True;
     } else if (sendResult < 0 && envir().getErrno() != EAGAIN) {
+        if(envir().getErrno() == 104) {
+            removeStreamSocket(socketNum, 0xFF);
+        }
       // Because the "send()" call failed, assume that the socket is now unusable, so stop
       // using it (for both RTP and RTCP):
-      removeStreamSocket(socketNum, 0xFF);
+      //removeStreamSocket(socketNum, 0xFF);
     }
 
     return False;
@@ -506,7 +506,10 @@ Boolean SocketDescriptor::tcpReadHandler1(int mask) {
   u_int8_t c;
   struct sockaddr_in fromAddress;
   if (fTCPReadingState != AWAITING_PACKET_DATA) {
+    makeSocketNonBlocking(fOurSocketNum);
     int result = readSocket(fEnv, fOurSocketNum, &c, 1, fromAddress);
+    int curFlags = fcntl(fOurSocketNum, F_GETFL, 0);
+    fcntl(fOurSocketNum, F_SETFL, curFlags&(~O_NONBLOCK));
     if (result == 0) { // There was no more data to read
       return False;
     } else if (result != 1) { // error reading TCP socket, so we will no longer handle it

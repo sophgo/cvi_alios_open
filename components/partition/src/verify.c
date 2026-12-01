@@ -3,13 +3,17 @@
  */
 #include "verify_wrapper.h"
 #include "crc32.h"
-#include <yoc/partition_flash.h>
+#include <yoc/partition_device.h>
 #include "yoc/partition.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include "mtb_log.h"
+#if defined(CONFIG_WITH_SE)
+#include <se_rsa.h>
+#include <se_keystore.h>
+#endif
 
 //#define DEBUG_WITH_MBEDTLS
 
@@ -65,7 +69,9 @@ int get_length_with_signature_type(signature_sch_e type)
     return 0;
 }
 
-static int copy_data(void *dst, void *src, size_t size, int from_mem)
+#if defined(CONFIG_COMP_SEC_CRYPTO) && CONFIG_COMP_SEC_CRYPTO
+
+static int copy_data(void *dst, void *src, size_t size, int from_mem, partition_info_t *part_info)
 {
     int ret = 0;
 
@@ -75,13 +81,11 @@ static int copy_data(void *dst, void *src, size_t size, int from_mem)
     }
 
 #ifdef CONFIG_NON_ADDRESS_FLASH
-    int flashid = 0;
-#if CONFIG_MULTI_FLASH_SUPPORT
-    flashid = get_flashid_by_abs_addr((unsigned long)src);
-#endif
-    void *handle = partition_flash_open(flashid);
-    ret = partition_flash_read(handle, (unsigned long)src, dst, size);
-    partition_flash_close(handle);
+    if (part_info == NULL) {
+        return -EINVAL;
+    }
+    void *handle = partition_device_find(&part_info->storage_info);
+    ret = partition_device_read(handle, (unsigned long)src - part_info->base_addr, dst, size);
 #else
     memcpy(dst, src, size);
 #endif /* CONFIG_NON_ADDRESS_FLASH */
@@ -89,7 +93,7 @@ static int copy_data(void *dst, void *src, size_t size, int from_mem)
     return ret;
 }
 
-sha_context_t* sha_init(digest_sch_e ds)
+sha_context_t* sha_init(digest_sch_e ds, partition_info_t *part_info)
 {
     sha_context_t *sha_ctx = NULL;
 #if defined(CONFIG_KERNEL_NONE)
@@ -105,6 +109,7 @@ sha_context_t* sha_init(digest_sch_e ds)
     memset(sha_ctx, 0, sizeof(sha_context_t));
     sc_sha_init(&sha_ctx->sc_sha, 0);
     sha_ctx->ds_type = ds;
+    sha_ctx->priv = part_info;
 
     return sha_ctx;
 }
@@ -144,7 +149,9 @@ int sha_update(sha_context_t *ctx, const void *input, uint32_t ilen, int from_me
     }
 #else
     if (image_size > sizeof(temp_buffer)) {
-        copy_data(temp_buffer, p_addr, sizeof(temp_buffer), from_mem);
+        if (copy_data(temp_buffer, p_addr, sizeof(temp_buffer), from_mem, ctx->priv)) {
+            return -1;
+        }
 
         ret = sc_sha_update(&ctx->sc_sha, &ctx->sc_ctx, temp_buffer, sizeof(temp_buffer));
         if (ret != SC_OK) {
@@ -154,7 +161,9 @@ int sha_update(sha_context_t *ctx, const void *input, uint32_t ilen, int from_me
         image_size -= sizeof(temp_buffer);
 
         while (image_size > sizeof(temp_buffer)) {
-            copy_data(temp_buffer, p_addr, sizeof(temp_buffer), from_mem);
+            if (copy_data(temp_buffer, p_addr, sizeof(temp_buffer), from_mem, ctx->priv)) {
+                return -1;
+            }
             ret = sc_sha_update(&ctx->sc_sha, &ctx->sc_ctx, temp_buffer, sizeof(temp_buffer));
             if (ret != SC_OK) {
                 return -1;
@@ -162,13 +171,17 @@ int sha_update(sha_context_t *ctx, const void *input, uint32_t ilen, int from_me
             p_addr += sizeof(temp_buffer);
             image_size -= sizeof(temp_buffer);
         }
-        copy_data(temp_buffer, p_addr, image_size, from_mem);
+        if (copy_data(temp_buffer, p_addr, image_size, from_mem, ctx->priv)) {
+            return -1;
+        }
         ret = sc_sha_update(&ctx->sc_sha, &ctx->sc_ctx, temp_buffer, image_size);
         if (ret != SC_OK) {
             return -1;
         }
     } else {
-        copy_data(temp_buffer, p_addr, image_size, from_mem);
+        if (copy_data(temp_buffer, p_addr, image_size, from_mem, ctx->priv)) {
+            return -1;
+        }
         ret = sc_sha_update(&ctx->sc_sha, &ctx->sc_ctx, temp_buffer, image_size);
         if (ret != SC_OK) {
             return -1;
@@ -202,7 +215,8 @@ int sha_deinit(sha_context_t *ctx)
 }
 
 __attribute__((weak)) int hash_calc_start(digest_sch_e ds, const unsigned char *input, int ilen,
-                                            unsigned char *output, uint32_t *olen, int from_mem)
+                                          unsigned char *output, uint32_t *olen, int from_mem,
+                                          partition_info_t *part_info)
 {
 #ifndef DEBUG_WITH_MBEDTLS
     int ret;
@@ -213,7 +227,7 @@ __attribute__((weak)) int hash_calc_start(digest_sch_e ds, const unsigned char *
         return -EINVAL;
     }
 
-    ctx = sha_init(ds);
+    ctx = sha_init(ds, part_info);
     if (ctx) {
         ret = sha_start(ctx);
         if (ret != 0) {
@@ -264,60 +278,76 @@ __attribute__((weak)) int hash_calc_start(digest_sch_e ds, const unsigned char *
         mbedtls_sha1_init(&ctx);
         mbedtls_sha1_starts(&ctx);
         if (image_size > sizeof(temp_buffer)) {
-            copy_data(temp_buffer, p_addr, sizeof(temp_buffer), from_mem);
+            if (copy_data(temp_buffer, p_addr, sizeof(temp_buffer), from_mem, part_info)) {
+                return -1;
+            }
 
             mbedtls_sha1_update(&ctx, temp_buffer, sizeof(temp_buffer));
             p_addr += sizeof(temp_buffer);
             image_size -= sizeof(temp_buffer);
 
             while (image_size > sizeof(temp_buffer)) {
-                copy_data(temp_buffer, p_addr, sizeof(temp_buffer), from_mem);
+                if (copy_data(temp_buffer, p_addr, sizeof(temp_buffer), from_mem, part_info)) {
+                    return -1;
+                }
 
                 mbedtls_sha1_update(&ctx, temp_buffer, sizeof(temp_buffer));
                 p_addr += sizeof(temp_buffer);
                 image_size -= sizeof(temp_buffer);
             }
 
-            copy_data(temp_buffer, p_addr, image_size, from_mem);
+            if (copy_data(temp_buffer, p_addr, image_size, from_mem, part_info)) {
+                return -1;
+            }
             mbedtls_sha1_update(&ctx, temp_buffer, image_size);
         } else {
-            copy_data(temp_buffer, p_addr, image_size, from_mem);
+            if (copy_data(temp_buffer, p_addr, image_size, from_mem, part_info)) {
+                return -1;
+            }
             mbedtls_sha1_update(&ctx, temp_buffer, image_size);
         }
         mbedtls_sha1_finish(&ctx, output);
         mbedtls_sha1_free(&ctx);
         *olen = 20;
     }
-    // else if (ds == DIGEST_HASH_SHA256) {
-    //     mbedtls_sha256_context ctx;
+    else if (ds == DIGEST_HASH_SHA256) {
+        mbedtls_sha256_context ctx;
 
-    //     mbedtls_sha256_init(&ctx);
-    //     mbedtls_sha256_starts(&ctx, 0);
-    //     if (image_size > sizeof(temp_buffer)) {
-    //         copy_data(temp_buffer, p_addr, sizeof(temp_buffer), from_mem);
+        mbedtls_sha256_init(&ctx);
+        mbedtls_sha256_starts(&ctx, 0);
+        if (image_size > sizeof(temp_buffer)) {
+            if (copy_data(temp_buffer, p_addr, sizeof(temp_buffer), from_mem, part_info)) {
+                return -1;
+            }
 
-    //         mbedtls_sha256_update(&ctx, temp_buffer, sizeof(temp_buffer));
-    //         p_addr += sizeof(temp_buffer);
-    //         image_size -= sizeof(temp_buffer);
+            mbedtls_sha256_update(&ctx, temp_buffer, sizeof(temp_buffer));
+            p_addr += sizeof(temp_buffer);
+            image_size -= sizeof(temp_buffer);
 
-    //         while (image_size > sizeof(temp_buffer)) {
-    //             copy_data(temp_buffer, p_addr, sizeof(temp_buffer), from_mem);
+            while (image_size > sizeof(temp_buffer)) {
+                if (copy_data(temp_buffer, p_addr, sizeof(temp_buffer), from_mem, part_info)) {
+                    return -1;
+                }
 
-    //             mbedtls_sha256_update(&ctx, temp_buffer, sizeof(temp_buffer));
-    //             p_addr += sizeof(temp_buffer);
-    //             image_size -= sizeof(temp_buffer);
-    //         }
+                mbedtls_sha256_update(&ctx, temp_buffer, sizeof(temp_buffer));
+                p_addr += sizeof(temp_buffer);
+                image_size -= sizeof(temp_buffer);
+            }
 
-    //         copy_data(temp_buffer, p_addr, image_size, from_mem);
-    //         mbedtls_sha256_update(&ctx, temp_buffer, image_size);
-    //     } else {
-    //         copy_data(temp_buffer, p_addr, image_size, from_mem);
-    //         mbedtls_sha256_update(&ctx, temp_buffer, image_size);
-    //     }
-    //     mbedtls_sha256_finish(&ctx, output);
-    //     mbedtls_sha256_free(&ctx);
-    //     *olen = 32;
-    // }
+            if (copy_data(temp_buffer, p_addr, image_size, from_mem, part_info)) {
+                return -1;
+            }
+            mbedtls_sha256_update(&ctx, temp_buffer, image_size);
+        } else {
+            if (copy_data(temp_buffer, p_addr, image_size, from_mem, part_info)) {
+                return -1;
+            }
+            mbedtls_sha256_update(&ctx, temp_buffer, image_size);
+        }
+        mbedtls_sha256_finish(&ctx, output);
+        mbedtls_sha256_free(&ctx);
+        *olen = 32;
+    }
     else {
         MTB_LOGE("digest type e[%d]", ds);
         return -1;
@@ -334,6 +364,8 @@ typedef struct {
     sc_rsa_context_t sc_ctx;
 } rsa_context_t;
 
+#if defined(CONFIG_WITH_SE)
+#else
 static uint8_t g_key_module_trustboot[] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -352,12 +384,69 @@ static uint8_t g_key_module_trustboot[] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01,
 };
+#endif
 
 __attribute__((weak)) int signature_verify_start(digest_sch_e ds, signature_sch_e ss,
                                                 uint8_t *key_buf, int key_size,
                                                 const uint8_t *src, int src_size,
                                                 const uint8_t *signature, int sig_size)
 {
+#if defined(CONFIG_WITH_SE)
+    int ret = 0;
+    se_rsa_t rsa;
+    se_rsa_context_t context;
+	se_rsa_hash_type_t hash_type;
+	uint32_t key_index;
+
+    MTB_LOGD("ds:%d, ss:%d, src_size:%d, sig_size:%d", ds, ss, src_size, sig_size);
+    if (ds >= DIGEST_HASH_MAX || ss >= SIGNATURE_MAX || !(key_buf && key_size > 0 && src && src_size > 0 && signature && sig_size > 0)) {
+        MTB_LOGE("signature verify val e.");
+        return -EINVAL;
+    }
+
+    switch (ds)
+    {
+    default:
+    case DIGEST_HASH_NONE:
+        return 0;
+    case DIGEST_HASH_SHA1:
+        hash_type = SE_RSA_HASH_TYPE_SHA1;
+        break;
+    case DIGEST_HASH_SHA256:
+        hash_type = SE_RSA_HASH_TYPE_SHA256;
+        break;
+    }
+
+    switch (ss)
+    {
+    default:
+    case SIGNATURE_NONE:
+        return 0;
+    case SIGNATURE_RSA_1024:
+        context.key_bits = SE_RSA_KEY_BITS_1024;
+		key_index = SE_RSA_1024_KEY_SBOOT;
+        break;
+    case SIGNATURE_RSA_2048:
+        context.key_bits = SE_RSA_KEY_BITS_2048;
+		key_index = SE_RSA_2048_KEY_SBOOT;
+        break;
+    }
+	context.key_bits = SE_RSA_KEY_BITS_1024;
+	context.padding_type = SE_RSA_PADDING_MODE_PKCS1;
+
+    ret = se_rsa_init(&rsa);
+	if (ret)
+		return -1;
+    if (se_rsa_verify(&rsa, &context, (void*)src, src_size, (void *)signature, hash_type, key_index)) {
+        MTB_LOGD("sc verify ok..");
+        ret = 0;
+    } else {
+        MTB_LOGE("rsa verify failed..");
+        ret = -1;
+    }
+
+    se_rsa_uninit(&rsa);
+#else
     int      ret;
     uint8_t *key_n = key_buf;
     uint8_t *key_e;
@@ -423,6 +512,7 @@ __attribute__((weak)) int signature_verify_start(digest_sch_e ds, signature_sch_
     }
 
     sc_rsa_uninit(&ctx.sc_rsa);
+#endif
     return ret;
 }
 
@@ -438,6 +528,8 @@ __attribute__((weak)) int signature_verify_start(digest_sch_e ds, signature_sch_
 }
 
 #endif /* CONFIG_PARITION_NO_VERIFY */
+
+#endif /* CONFIG_COMP_SEC_CRYPTO */
 
 __attribute__((weak)) int crc32_calc_start(const uint8_t *input, uint32_t ilen, uint32_t *output)
 {

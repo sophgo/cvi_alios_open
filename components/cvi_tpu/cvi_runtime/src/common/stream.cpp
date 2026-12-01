@@ -13,7 +13,7 @@ FileStream::FileStream(const std::string& file_name) {
     TPU_LOG_ERROR("Error, Failed to open %s\n", file_name.c_str());
     return;
   }
-  struct aos_stat file_stat;
+  aos_stat_t file_stat;
   if (0 != aos_stat(file_name.c_str(), &file_stat)) {
     TPU_LOG_ERROR("Error, Failed to get file stat, %s\n", file_name.c_str());
     return;
@@ -43,17 +43,24 @@ FileStream::~FileStream() {
 }
 
 size_t FileStream::read(uint8_t *buf, size_t offset, size_t size) {
-  TPU_ASSERT(offset + size <= _length, "model is incomplete or incorrect!");
+  if (offset + size > _length) {
+    TPU_LOG_ERROR("model is incomplete or incorrect!");
+    return 0;
+  }
 #ifdef USE_AOS_FILE
   aos_lseek(_fd, offset, SEEK_SET);
   size_t ret = aos_read(_fd, buf, size);
   if (ret != size) {
-    TPU_ASSERT(0, "Error, Failed to read file");
+    TPU_LOG_ERROR("model is incomplete or incorrect!");
     return 0;
   }
 #else
   _fstream->seekg(offset);
-  _fstream->read((char *)buf, size);
+  size ret = _fstream->read((char *)buf, size);
+  if (ret != size) {
+    TPU_LOG_ERROR("model is incomplete or incorrect!");
+    return 0;
+  }
 #endif
   return size;
 }
@@ -64,7 +71,10 @@ BufferStream::BufferStream(const int8_t *buf, size_t size)
 }
 
 size_t BufferStream::read(uint8_t *buf, size_t offset, size_t size) {
-  TPU_ASSERT(offset + size <= _length, "model is incomplete or incorrect!");
+  if (offset + size > _length) {
+    TPU_LOG_ERROR("model is incomplete or incorrect!");
+    return 0;
+  }
   memcpy(buf, buffer + offset, size);
   return size;
 }

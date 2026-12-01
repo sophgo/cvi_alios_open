@@ -1,0 +1,60 @@
+#!/bin/bash
+
+# shellcheck disable=SC2034
+    # All variables would be used by build_ci.sh
+
+CI_SOLUTION_ARRAY=(
+    "cv181x_boot"
+
+	"smart_doorbell"
+	"smart_doorbell"
+	"smart_doorbell"
+
+    "usb_cam"
+
+    "peripherals_test"
+
+    "tdl_sample"
+    "tdl_sample"
+)
+
+CI_PROJECT_ARRAY=(
+    # cv181x_boot
+    ""
+
+    # smart_doorbell
+	"turnkey"
+	"turnkey_180xb"
+	"turnkey_qfn"
+
+    # usb_cam
+    "turnkey"
+
+    # peripherals_test
+    "peripherals_qfn"
+
+    # tdl_sample
+    "tdl_sample_180xb"
+    "tdl_sample_181xc"
+)
+
+CI_CHIP_ARRAY=(
+    # cv181x_boot
+    ""
+
+    # smart_doorbell
+	"cv180xx"
+	"cv180xx"
+	"cv181xx"
+
+    # usb_cam
+	"cv181xx"
+
+    # peripherals_test
+    "cv181xx"
+
+    # tdl_sample
+    "cv180xx"
+    "cv181xx"
+)
+

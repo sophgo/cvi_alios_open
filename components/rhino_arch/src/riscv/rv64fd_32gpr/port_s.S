@@ -15,37 +15,30 @@
 
 .global cpu_intrpt_save
 .global cpu_intrpt_restore
+.global cpu_is_irq_enable
 .global cpu_task_switch
 .global cpu_intrpt_switch
 .global cpu_first_task_start
 .global Mtspend_Handler
 .global Stspend_Handler
 
-#if __riscv_xlen == 64
-	#define portWORD_SIZE 8
-	#define store_x sd
-	#define load_x ld
-#elif __riscv_xlen == 32
-	#define store_x sw
-	#define load_x lw
-	#define portWORD_SIZE 4
-#else
-	#error Assembler did not define __riscv_xlen
-#endif
-
-#define MSTATUS_PRV1 0x1880
-
 .extern task_restore
 /******************************************************************************
 @                                 EQUATES
 @******************************************************************************/
 .equ RISCV_MSTATUS_MIE,        (1<<3)       /*machine-level interrupt bit*/
-.equ RISCV_MIP_MSIP,           (1<<3)       /*machine software interrupt pending*/
+.equ RISCV_SSTATUS_SIE,        (1<<1)       /*machine-level interrupt bit*/
 
-/* Upper bound for the MSIP handshake spins in cpu_task_switch / the switch
- * handler. Writing VIC_TSPDR is expected to raise MSIP within a handful of
- * cycles, so this limit is ~3 orders of magnitude above the real latency and
- * will not be reached in normal operation.
+#if defined(CONFIG_RISCV_SMODE) && CONFIG_RISCV_SMODE
+.equ RISCV_VIC_TSPDR,          (VIC_TSPDR + 0xC000)       /*soft irq register*/
+#else
+.equ RISCV_VIC_TSPDR,          (VIC_TSPDR)                /*soft irq register*/
+#endif
+
+/* Upper bound for the TSPDR handshake spins in cpu_task_switch / the switch
+ * handler. Writing VIC_TSPDR is expected to raise the software interrupt
+ * within a handful of cycles, so this limit is ~3 orders of magnitude above
+ * the real latency and will not be reached in normal operation.
  *
  * It exists so that a VIC which never responds cannot park the core in a spin
  * loop with interrupts disabled -- strictly worse than the missed-switch bug
@@ -54,6 +47,18 @@
  * failure mode the system stays slow-but-responsive enough to be diagnosed,
  * rather than spending milliseconds in every context switch. */
 .equ RHINO_TSPDR_SPIN_LIMIT,   0x10000
+
+/* Load the software-interrupt pending bit of the current privilege level into
+ * \reg (non-zero when pending). */
+.macro MSIP_PENDING reg
+#if defined(CONFIG_RISCV_SMODE) && CONFIG_RISCV_SMODE
+    csrr    \reg, sip
+    andi    \reg, \reg, 0x2
+#else
+    csrr    \reg, mip
+    andi    \reg, \reg, 0x8
+#endif
+.endm
 
 /******************************************************************************
 @                        CODE GENERATION DIRECTIVES
@@ -66,13 +71,30 @@
 @     size_t cpu_intrpt_save(void);
 @     void cpu_intrpt_restore(size_t cpsr);
 @******************************************************************************/
+#if defined(CONFIG_RISCV_SMODE) && CONFIG_RISCV_SMODE
 cpu_intrpt_save:
-    csrrci a0, mstatus, RISCV_MSTATUS_MIE
+    csrrci a0, MODE_PREFIX(status), RISCV_SSTATUS_SIE
     ret
 
-cpu_intrpt_restore:
-    csrw mstatus, a0
+cpu_is_irq_enable:
+    csrr a0, MODE_PREFIX(status)
+    andi a0, a0, RISCV_SSTATUS_SIE
     ret
+#else
+cpu_intrpt_save:
+    csrrci a0, MODE_PREFIX(status), RISCV_MSTATUS_MIE
+    ret
+
+cpu_is_irq_enable:
+    csrr a0, MODE_PREFIX(status)
+    andi a0, a0, RISCV_MSTATUS_MIE
+    ret
+#endif
+
+cpu_intrpt_restore:
+    csrw MODE_PREFIX(status), a0
+    ret
+
 
 /******************************************************************************
 @ Functions:
@@ -80,30 +102,34 @@ cpu_intrpt_restore:
 @     void cpu_task_switch(void);
 @******************************************************************************/
 cpu_task_switch:
-    li      t0, VIC_TSPDR
+    li      t0, RISCV_VIC_TSPDR
     li      t2, 0x1
     sw      t2, 0(t0)
 
-    /* Order the request store before the MSIP poll below. */
+    /* Order the request store before the poll below. */
     fence   iorw, iorw
 
-    /* Do not return until the switch request is actually pending. Without this
-     * the caller can restore MIE before the VIC has raised MSIP: the software
-     * interrupt is then never taken, the sleeping task resumes with
-     * task_state == K_SLEEP and re-inserts itself into the tick list, which
-     * collapses into a self loop and hangs the core with interrupts disabled.
+    /* Do not return until the switch request is either consumed or actually
+     * pending. Without this the caller can restore MIE before the VIC has
+     * raised the software interrupt: it is then never taken, the sleeping task
+     * resumes with task_state == K_SLEEP and re-inserts itself into the tick
+     * list, which collapses into a self loop and hangs the core with
+     * interrupts disabled.
      *
-     * The spin is bounded. If the VIC never raises MSIP we return early and
-     * leave the request pending, instead of parking the core here with MIE
-     * already off (strictly worse than the missed-switch bug being fixed). */
-    li      t1, RHINO_TSPDR_SPIN_LIMIT
-.Ltask_switch_wait_pending:
-    csrr    t3, mip
-    andi    t3, t3, RISCV_MIP_MSIP
-    bnez    t3, .Ltask_switch_pending_ok
-    addi    t1, t1, -1
-    bnez    t1, .Ltask_switch_wait_pending
-.Ltask_switch_pending_ok:
+     * The spin is bounded. If the VIC never responds we return early and leave
+     * the request pending, instead of parking the core here with MIE already
+     * off (strictly worse than the missed-switch bug being fixed). */
+    li      t4, RHINO_TSPDR_SPIN_LIMIT
+__tspdr_wait_pending:
+    lw      t2, 0(t0)
+    seqz    t1, t2
+    MSIP_PENDING t2
+    snez    t3, t2
+    add     t2, t3, t1
+    bnez    t2, __tspdr_pending_ok
+    addi    t4, t4, -1
+    bnez    t4, __tspdr_wait_pending
+__tspdr_pending_ok:
     ret
 
 cpu_intrpt_switch:
@@ -115,7 +141,8 @@ cpu_intrpt_switch:
 @******************************************************************************/
 .align 8
 cpu_first_task_start:
-    j __task_switch_nosave
+    j       __task_switch_nosave
+
 /*-----------------------------------------------------------*/
 
 /*
@@ -148,7 +175,7 @@ cpu_first_task_start:
  * where the global and thread pointers are currently assumed to be constant so
  * are not saved:
  *
- * mstatus
+ * MODE_PREFIX(status)
  * x31
  * x30
  * x29
@@ -184,7 +211,6 @@ cpu_first_task_start:
 /*-----------------------------------------------------------*/
 
 .align 8
-Stspend_Handler:
 Mtspend_Handler:
 Stspend_Handler:
     addi     sp, sp, -(128+128)
@@ -254,10 +280,49 @@ Stspend_Handler:
     sd      x30, (112+112)(sp)
     sd      x31, (116+116)(sp)
 
-    csrr    t0, mepc
+    csrr    t0, MODE_PREFIX(epc)
     sd      t0, (120+120)(sp)
-    csrr    t0, mstatus
+    csrr    t0, MODE_PREFIX(status)
     sd      t0, (124+124)(sp)
+
+#ifdef __riscv_vector
+    addi    sp, sp, -(20+20)
+    csrr    t0, vl
+    sd      t0,  (0  +0  )(sp)
+    csrr    t0, vtype
+    sd      t0,  (4  +4  )(sp)
+    csrr    t0, vstart
+    sd      t0,  (8  +8  )(sp)
+    csrr    t0, vxsat
+    sd      t0,  (12 +12 )(sp)
+    csrr    t0, vxrm
+    sd      t0,  (16 +16 )(sp)
+
+    csrr     t0, vlenb
+    slli     t0, t0, 3
+    slli     t1, t0, 2
+    sub      sp, sp, t1
+    vsetvli  zero, zero, e8, m8
+#if (__riscv_v == 7000)
+    vsb.v    v0, (sp)
+    add      sp, sp, t0
+    vsb.v    v8, (sp)
+    add      sp, sp, t0
+    vsb.v    v16, (sp)
+    add      sp, sp, t0
+    vsb.v    v24, (sp)
+#elif (__riscv_v == 1000000)
+    vs8r.v   v0, (sp)
+    add      sp, sp, t0
+    vs8r.v   v8, (sp)
+    add      sp, sp, t0
+    vs8r.v   v16, (sp)
+    add      sp, sp, t0
+    vs8r.v   v24, (sp)
+#endif
+    sub      t0, t1, t0
+    sub      sp, sp, t0
+#endif /*__riscv_vector*/
 
     la      a1, g_active_task
     lwu     a1, (a1)
@@ -279,29 +344,64 @@ __task_switch_nosave:
 
     lwu     sp, (a2)
 
-    li      t0, VIC_TSPDR
+    li      t0, RISCV_VIC_TSPDR
     li      t2, 0x0
     sw      t2, 0(t0)
 
     /* Confirm the previous request is withdrawn before restoring the incoming
-     * task. A stale MSIP left over from this switch would make the next
-     * cpu_task_switch() poll succeed immediately and return without the request
-     * ever having been propagated. Bounded for the same reason as above. */
+     * task. A stale software interrupt left over from this switch would make
+     * the next cpu_task_switch() poll succeed immediately and return without
+     * the request ever having been propagated. Bounded for the same reason as
+     * above. */
     fence   iorw, iorw
-    li      t1, RHINO_TSPDR_SPIN_LIMIT
-.Ltask_switch_wait_clear:
-    csrr    t3, mip
-    andi    t3, t3, RISCV_MIP_MSIP
-    beqz    t3, .Ltask_switch_cleared_ok
-    addi    t1, t1, -1
-    bnez    t1, .Ltask_switch_wait_clear
-.Ltask_switch_cleared_ok:
+    li      t4, RHINO_TSPDR_SPIN_LIMIT
+__tspdr_wait_clear:
+    MSIP_PENDING t2
+    beqz    t2, __tspdr_cleared_ok
+    addi    t4, t4, -1
+    bnez    t4, __tspdr_wait_clear
+__tspdr_cleared_ok:
+
+#ifdef __riscv_vector
+    csrr     t0, vlenb
+    slli     t0, t0, 3
+    vsetvli  zero, zero, e8, m8
+#if (__riscv_v == 7000)
+    vlb.v    v0, (sp)
+    add      sp, sp, t0
+    vlb.v    v8, (sp)
+    add      sp, sp, t0
+    vlb.v    v16, (sp)
+    add      sp, sp, t0
+    vlb.v    v24, (sp)
+    add      sp, sp, t0
+#elif (__riscv_v == 1000000)
+    vl8r.v   v0, (sp)
+    add      sp, sp, t0
+    vl8r.v   v8, (sp)
+    add      sp, sp, t0
+    vl8r.v   v16, (sp)
+    add      sp, sp, t0
+    vl8r.v   v24, (sp)
+    add      sp, sp, t0
+#endif
+    lwu     t0, (0 +0)(sp)
+    lwu     t1, (4 +4)(sp)
+    lwu     t2, (8 +8)(sp)
+    vsetvl  zero, t0, t1
+    csrw    vstart, t2
+    lwu     t2, (12 +12)(sp)
+    csrw    vxsat, t2
+    lwu     t2, (16 +16)(sp)
+    csrw    vxrm, t2
+    addi    sp, sp, (20+20)
+#endif /*__riscv_vector*/
 
     lwu     t0, (124 +124)(sp)
-    csrs    mstatus, t0
+    csrs    MODE_PREFIX(status), t0
 
     lwu     t0, (120 +120)(sp)
-    csrw    mepc, t0
+    csrw    MODE_PREFIX(epc), t0
 
     ld     x1,  (0  +0  )(sp)
     ld     x3,  (4  +4  )(sp)
@@ -371,4 +471,4 @@ __task_switch_nosave:
 
     addi    sp, sp, (128+128)
 
-    mret
+    MODE_PREFIX(ret)

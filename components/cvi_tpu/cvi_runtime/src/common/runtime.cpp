@@ -248,7 +248,7 @@ CVI_RC CVI_NN_CleanupModel(CVI_MODEL_HANDLE model) {
 
   const std::lock_guard<std::mutex> lock(g_ctx_mutex);
   g_ctx_ref_count--;
-  if (g_ctx_ref_count == 0) {
+  if (g_ctx_ref_count <= 0) {
     CVI_RT_DeInit(g_ctx);
     g_ctx = nullptr;
   }

@@ -53,13 +53,14 @@ build_config:
     - include
     - include/runtime
     - src/soc/common
-    - src/soc/mars
+    - src/soc/cv181x
+    - src/soc/cv190x
     - src/common
     - include/third/flatbuffers/include
     - include/third
   cflag: '-Wno-missing-field-initializers -Wno-parentheses
          -Wno-point-to-int-cast -Os -std=gnu11 -ffunction-sections -fdata-sections'
-  cxxflag: '-DRUNTIME_VERSION=\"DEV\" -DCHIP=cv182x -DCHIPID=0x3 -DION_CACHE_OPEN
+  cxxflag: '-DRUNTIME_VERSION=\"DEV\" -DION_CACHE_OPEN
           -Wno-missing-field-initializers -Wno-parentheses -std=gnu++11'
 # source_file:                             # <可选项> 指定参与编译的源代码文件，支持通配符，采用相对路径
 #   - src/*.c                              # 例：组件 src 目录下所有的扩展名为 c 的源代码文件
@@ -69,8 +70,12 @@ source_file:
   - src/common/*.cpp
   - src/common/kernel_function/*.cpp
   - src/common/cpu_function/*.cpp
-  - src/soc/mars/*.cpp
-  - src/soc/mars/*.c
+  - src/soc/cv181x/*.cpp ? <__CV181X__>
+  - src/soc/cv181x/*.c ? <__CV181X__>
+  - src/soc/cv180x/*.cpp ? <__CV180X__>
+  - src/soc/cv180x/*.c ? <__CV180X__>
+  - src/soc/cv190x/*.cpp ? <__CV190X__>
+  - src/soc/cv190x/*.c ? <__CV190X__>
 
 ## 第五部分：配置信息
 # def_config:                              # 组件的可配置项

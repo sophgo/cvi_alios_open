@@ -35,7 +35,9 @@ extern "C" {
 #define oal_malloc aos_malloc
 #define oal_free aos_free
 #endif
-/* $)A:j6(Re */
+#ifndef BIT
+#define BIT(nr)      (UINT64_C(1) << (nr))
+#endif
 
 #define GPIO_REG_WRITEL(addr, val)            *((volatile unsigned int *)addr) = val;
 
@@ -495,8 +497,8 @@ hi_s32 oal_sdio_detectcard_to_core(struct sdio_func *func, hi_s32 sdio_dev_num)
     if(func->card == NULL) {
         return HI_FAILURE;
     }
-    func->card->host.base  = (sdif_handle_t)SDIO_BASE_ADDR;
-
+    // func->card->host.base  = (sdif_handle_t)SDIO_BASE_ADDR;
+    func->card->host.base  = csi_sdif_get_handle(0);
     ret = SDIO_Init(func->card);
     if (ret != kStatus_Success) {
         printf("[error]func %s line %d ret %d !!!\n", __func__,__LINE__, ret);

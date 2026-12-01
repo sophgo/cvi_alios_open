@@ -1,7 +1,7 @@
 
 ## 第一部分： 基础信息
 name: cxvision                                      # <必选项> 包名称 （符合C语言变量命名规则），长度少于等于64字节
-version: v1.0.0                                    # <必选项> 组件版本号
+version: develop                                    # <必选项> 组件版本号
 description: ChiXiao Vision Platform                # <必选项> 建议至少20字以上
 type: common                                        # <必选项> 组件类型，为：solution, chip, board, common, sdk
 
@@ -38,35 +38,31 @@ depends:                                 # <可选项> 该组件依赖其他的�
 #   libpath:                               # 指定静态库所在的路径（相对于该组件路径）
 #     - libs                               #   -Llibs
 build_config:
-  cflag: '-Wno-nonnull-compare'
+  cflag: '-Wno-nonnull-compare -Wno-unused-function -Wno-unused-variable'
+  cxxflag: '-Wno-nonnull-compare -Wno-unused-function -Wno-unused-variable'
   include:
     - .
-  define:
-    __YOC__: 1
-
+  libs:
+    - cxvision_prebuild
+  libpath:
+    - libs/<chip>/<cpu>
 # source_file:                             # <可选项> 指定参与编译的源代码文件，支持通配符，采用相对路径
 #   - src/*.c                              # 例：组件 src 目录下所有的扩展名为 c 的源代码文件
 source_file:
-  - cxvision/*.cc
-  - cxvision/base/*.cc
-  - cxvision/graph/*.cc
-  - cxvision/plugin/*.cc
-  - cxvision/proto/*.cc ? <CXVISION_USE_PROTOBUF>
 
 ## 第五部分：配置信息
 # def_config:                              # 组件的可配置项
 #   CONFIG_DEBUG: y
 #   CONFIG_PARAM_NOT_CHECK: y
 #   CONFIG_CLI: y
+def_config:
+    __YOC__: 1
 
 ## 第六部分：安装信息
 # install:
 #   - dest: include/                       # 安装的目的路径 dest是相当路径，通常是相对于YoC SDK 安装目录
 #     source:                              # 安装源列表
 #      - src/*.h                           # 支持通配符，相对路径
-install:
-  - dest:
-    source:
 
 ## 第七部分：导出部分
 # export:

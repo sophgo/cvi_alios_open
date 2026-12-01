@@ -1,3 +1,5 @@
+#if !CONFIG_DISABLE_VDEC
+
 #include "board.h"
 #include <aos/aos.h>
 #include <aos/kernel.h>
@@ -69,7 +71,7 @@ VDEC_ATTR vdec_attr = {
 	.outFile = CONFIG_SD_FATFS_MOUNTPOINT"/out.yuv",
 };
 
-static pthread_t VdecSendStreamTask[VDEC_MAX_CHN_NUM];
+static pthread_t VdecSendStreamTask[VENC_MAX_CHN_NUM];
 
 #if DUMP_YUV
 static void get_chroma_size_shift_factor(PIXEL_FORMAT_E enPixelFormat, CVI_S32 *w_shift, CVI_S32 *h_shift)
@@ -374,3 +376,4 @@ void start_vdec(int32_t argc, char **argv)
 ALIOS_CLI_CMD_REGISTER(start_vdec, start_vdec, start vdec);
 #endif
 
+#endif  /* (!CONFIG_DISABLE_VDEC) */

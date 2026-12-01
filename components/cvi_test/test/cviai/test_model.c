@@ -7,12 +7,14 @@
 #include <aos/kernel.h>
 #include "cviruntime.h"
 #include "fatfs_vfs.h"
+#include "cvi_tpu_interface.h"
 
 #define DEFAULT_INFERENCE_NUM 10
 
 static void cvimodel_inference(const char *model_path, int inference_num) {
   printf("test model inference (path: %s)\n", model_path);
   CVI_MODEL_HANDLE model = NULL;
+  // cvi_tpu_init();
   int ret = CVI_NN_RegisterModel(model_path, &model);
   if (CVI_RC_SUCCESS != ret) {
   	printf("CVI_NN_RegisterModel failed, err %d\n", ret);
@@ -71,7 +73,7 @@ static void cvimodel_inference(const char *model_path, int inference_num) {
   return;
 }
 
-void cviai_test_model(int32_t argc, char **argv) {
+void cvitdl_test_model(int32_t argc, char **argv) {
   if (argc != 3) {
     printf("usage: test_model <model_path> <inference_num>\n");
     return;
@@ -85,22 +87,28 @@ void cviai_test_model(int32_t argc, char **argv) {
   cvimodel_inference(model_path, inference_num);
 }
 
-void cviai_test_fd_model(int32_t argc, char **argv) {
+void cvitdl_test_fd_model(int32_t argc, char **argv) {
   const char *model_path = SD_FATFS_MOUNTPOINT"/retinaface_mnet0.25_608.cvimodel";
   cvimodel_inference(model_path, DEFAULT_INFERENCE_NUM);
 }
 
-void cviai_test_od_model(int32_t argc, char **argv) {
+void cvitdl_test_od_model(int32_t argc, char **argv) {
   const char *model_path = SD_FATFS_MOUNTPOINT"/yolox_tiny.cvimodel";
   cvimodel_inference(model_path, DEFAULT_INFERENCE_NUM);
 }
 
-void cviai_test_fr_model(int32_t argc, char **argv) {
+void cvitdl_test_fr_model(int32_t argc, char **argv) {
   const char *model_path = SD_FATFS_MOUNTPOINT"/cviface-v5-s.cvimodel";
   cvimodel_inference(model_path, DEFAULT_INFERENCE_NUM);
 }
 
-ALIOS_CLI_CMD_REGISTER(cviai_test_model, cviai_test_model, test cvimodel inference);
-ALIOS_CLI_CMD_REGISTER(cviai_test_fd_model, cviai_test_fd_model, test face detection model);
-ALIOS_CLI_CMD_REGISTER(cviai_test_od_model, cviai_test_od_model, test object detection model);
-ALIOS_CLI_CMD_REGISTER(cviai_test_fr_model, cviai_test_fr_model, test face recognition detection model);
+ALIOS_CLI_CMD_REGISTER(cvitdl_test_model, cvitdl_test_model, test cvimodel inference);
+ALIOS_CLI_CMD_REGISTER(cvitdl_test_fd_model, cvitdl_test_fd_model, test face detection model);
+ALIOS_CLI_CMD_REGISTER(cvitdl_test_od_model, cvitdl_test_od_model, test object detection model);
+ALIOS_CLI_CMD_REGISTER(cvitdl_test_fr_model, cvitdl_test_fr_model, test face recognition detection model);
+
+void init_tpu(int32_t argc, char **argv) {
+  cvi_tpu_init();
+}
+
+ALIOS_CLI_CMD_REGISTER(init_tpu, init_tpu, init_tpu);

@@ -1,6 +1,6 @@
 #ifndef __TEST_TPU_H__
 #define __TEST_TPU_H__
-#if (CONFIG_SUPPORT_TPU == 1)
+#if (CONFIG_SUPPORT_TEST_TPU == 1)
 #include "rtos_types.h"
 #include "semaphore.h"
 #include "drv/list.h"

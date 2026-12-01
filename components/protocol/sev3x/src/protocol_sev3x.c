@@ -1,0 +1,1670 @@
+
+#include "protocol_sev3x.h"
+#include <aos/kernel.h>
+#include <pin.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include "media_video.h"
+#include "uart_communication.h"
+#define DEBUG_PRINT(fmt, ...) printf("DEBUG: %s:%d: " fmt "\n", __FILE__, __LINE__, ##__VA_ARGS__)
+
+/* datalink接收队列缓存 */
+volatile unsigned char g_queue_buf[PROTOCOL_HEAD + DATALINK_QUEUE_LMT];
+volatile unsigned char* gp_queue_in;
+volatile unsigned char* gp_queue_out;
+/* protocol接收缓存 */
+unsigned char g_potocol_rx_buf[PROTOCOL_HEAD + PROTOCOL_RECV_BUF_LMT];
+/* protocol发送缓存 */
+unsigned char g_potocol_tx_buf[PROTOCOL_HEAD + PROTOCOL_SEND_BUF_LMT];
+/* service status */
+typedef enum _SERVICE_STATUS_E {
+    SS_SLEEP          = 0,
+    SS_NID_FACE_STATE = 1,
+} SERVICE_STATUS_E;
+
+static s_msg_reply_getstatus_data g_device_running_state;
+// static s_msg_init_encryption_data_v2 encryption_data_v2;
+static s_msg_enc_key_number_data g_enc_key_number_data;
+s_msg_init_encryption_data_v3 g_init_encryption_data_v3;
+// static s_msg_upload_image_data  upload_image_data;
+// static s_msg_snap_image_data snap_image_data;
+// static s_msg_get_saved_image_data get_saved_image_data;
+static s_msg_reply_get_saved_image_data reply_get_saved_image_data;
+static protocol_handles_t g_protocol_handles;
+static datalink_handles_t g_datalink_handles;
+extern int aos_debug_printf(const char* fmt, ...);
+static void protocol_data_handle(unsigned short offset);
+static void do_nid_face_state(void);
+
+/*****************************************************************************
+函数名称 : get_queue_total_data
+功能描述 : 读取队列内数据
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+unsigned char get_queue_total_data(void)
+{
+    if (gp_queue_in != gp_queue_out)
+        return 1;
+    else
+        return 0;
+}
+/*****************************************************************************
+函数名称 : Queue_Read_Byte
+功能描述 : 读取队列1字节数据
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+unsigned char Queue_Read_Byte(void)
+{
+    unsigned char value = 0xff;
+    if (gp_queue_out != gp_queue_in) {
+        // 有数据
+        if (gp_queue_out >= (unsigned char*)(g_queue_buf + sizeof(g_queue_buf))) {
+            // 数据已经到末尾
+            gp_queue_out = (unsigned char*)(g_queue_buf);
+        }
+
+        value = *gp_queue_out++;
+    }
+    return value;
+}
+
+/*****************************************************************************
+函数名称 : get_check_sum
+功能描述 : 计算校验和
+输入参数 : pack:数据源指针
+           pack_len:计算校验和长度
+返回参数 : 校验和
+*****************************************************************************/
+unsigned char get_check_sum(unsigned char* pack, unsigned short pack_len)
+{
+    unsigned short i;
+    unsigned char check_sum = 0;
+
+    for (i = 0; i < pack_len; i++) {
+        check_sum ^= *pack++;
+    }
+
+    return check_sum;
+}
+
+/*****************************************************************************
+函数名称 : protocol_receive_input
+功能描述 : 收数据处理
+输入参数 : value:收到字节数据
+返回参数 : 无
+使用说明 : 接收函数中调用该函数,并将接收到的数据作为参数传入
+*****************************************************************************/
+void protocol_receive_input(unsigned char value)
+{
+    //   #error
+    //   "请在串口接收中断中调用uart_receive_input(value),串口数据由MCU_SDK处理,用户请勿再另行处理,完成后删除该行"
+
+    if (1 == gp_queue_out - gp_queue_in) {
+        // 串口接收缓存已满
+        //  printf("[%s:%d]full\n", __FUNCTION__, __LINE__);
+    } else if ((gp_queue_in > gp_queue_out)
+               && ((gp_queue_in - gp_queue_out) >= sizeof(g_queue_buf))) {
+        // 串口接收缓存已满
+        //  printf("[%s:%d]full\n", __FUNCTION__, __LINE__);
+    } else {
+        // 队列不满
+        if (gp_queue_in >= (unsigned char*)(g_queue_buf + sizeof(g_queue_buf))) {
+            gp_queue_in = (unsigned char*)(g_queue_buf);
+        }
+
+        *gp_queue_in++ = value;
+        // printf("gp_queue_in=0x%x\n",*(gp_queue_in-1));
+    }
+}
+
+/*****************************************************************************
+函数名称 : protocol_receive_read_data
+功能描述 : 向协议栈写入连续数据
+输入参数 : in:发送缓存指针
+           len:数据发送长度
+返回参数 : 无
+*****************************************************************************/
+int protocol_read_data(unsigned char* out, unsigned int len)
+{
+    if ((NULL == out) || (0 == len)) {
+        return -1;
+    }
+
+    aos_debug_printf("recv data(%d): ", len);
+
+    while (len--) {
+        protocol_receive_input(*out);
+        aos_debug_printf("0x%x ", *out);
+        out++;
+    }
+    aos_debug_printf("\n");
+    return 0;
+}
+
+/*****************************************************************************
+函数名称  : protocol_service_req
+功能描述  : 协议栈处理服务
+输入参数 : 无
+返回参数 : 无
+使用说明 : 在MCU主函数while循环中调用该函数
+*****************************************************************************/
+static void* protocol_service_req(void* args)
+{
+    static unsigned short rx_in = 0;
+    unsigned short offset       = 0;
+    unsigned short rx_value_len = 0;  // 数据帧长度
+    DEBUG_PRINT("rx_in = %d\n", rx_in);
+
+    while (1) {
+
+        while (get_queue_total_data() == 0) {
+            aos_msleep(10);
+        }
+
+        while ((rx_in < sizeof(g_potocol_rx_buf)) && get_queue_total_data() > 0) {
+            g_potocol_rx_buf[rx_in] = Queue_Read_Byte();
+            // printf("[%s:%d]g_potocol_rx_buf[%d]:%#x\n", __FUNCTION__, __LINE__, rx_in,
+            // g_potocol_rx_buf[rx_in]);
+            rx_in++;
+            // aos_debug_printf("0x%x ",g_potocol_rx_buf[rx_in-1]);
+        }
+
+        while ((rx_in - offset) >= PROTOCOL_HEAD) {
+            if (g_potocol_rx_buf[offset + HEAD_FIRST] != FRAME_FIRST) {
+                offset++;
+                // printf("[%s:%d]offset:%d\n", __FUNCTION__, __LINE__, offset);
+                continue;
+            }
+
+            if (g_potocol_rx_buf[offset + HEAD_SECOND] != FRAME_SECOND) {
+                offset++;
+                // printf("[%s:%d]offset:%d\n", __FUNCTION__, __LINE__, offset);
+                continue;
+            }
+
+            rx_value_len = g_potocol_rx_buf[offset + LENGTH_HIGH] * 0x100
+                           + g_potocol_rx_buf[offset + LENGTH_LOW];
+            // printf("[%s:%d]rx_value_len:%#x\n", __FUNCTION__, __LINE__, rx_value_len);
+
+            // 数据接收完成
+            if (get_check_sum((unsigned char*)g_potocol_rx_buf + offset + 2, rx_value_len + 3)
+                != g_potocol_rx_buf[offset + rx_value_len + 5]) {
+                for (int i = 0; i < rx_in + 1; i++)
+                    aos_debug_printf("0x%x ", g_potocol_rx_buf[i]);
+
+                DEBUG_PRINT(
+                    "checksum = 0x%x cur = 0x%x\n",
+                    get_check_sum((unsigned char*)g_potocol_rx_buf + offset + 2, rx_value_len + 3),
+                    g_potocol_rx_buf[offset + rx_value_len + 5]);
+                // 校验出错
+                offset += rx_value_len + PROTOCOL_HEAD;
+                continue;
+            }
+
+            aos_debug_printf("recv protocol len(%d): ", rx_value_len + PROTOCOL_HEAD);
+            protocol_data_handle(offset);
+            offset += rx_value_len + PROTOCOL_HEAD;
+        }
+        rx_in  = 0;
+        offset = 0;
+    }
+
+    return NULL;
+}
+
+static uint32_t upgrade_service_status(uint32_t status, uint32_t is_update)
+{
+    /* static local */
+    static uint32_t sl_status = 0;
+    if (is_update) {
+        sl_status = status;
+    }
+    return sl_status;
+}
+
+static void* protocol_service_res(void* args)
+{
+    uint32_t status = 0;
+    printf("protocol_service_res init\n");
+    while (1) {
+        status = upgrade_service_status(0, 0);
+        switch (status) {
+        case SS_NID_FACE_STATE:
+            do_nid_face_state();
+            aos_msleep(250);
+            break;
+
+        default:
+            aos_msleep(1000);
+            break;
+        }
+    }
+    return NULL;
+}
+
+/*****************************************************************************
+函数名称 : protocol_send
+功能描述 : 写入连续数据
+输入参数 : in:发送缓存指针
+           len:数据发送长度
+返回参数 : 无
+*****************************************************************************/
+static void protocol_send(unsigned char* in, unsigned short len)
+{
+    if ((NULL == in) || (0 == len)) {
+        return;
+    }
+
+    g_datalink_handles.send(in, len, 40);
+    printf("send len(%d): \n", len);
+    for (unsigned short i = 0; i < len; i++) {
+        printf("%02x ", in[i]);
+    }
+    printf("\n");
+}
+
+// 填充协议头元信息
+// tx_buf: 缓存指针, msg_id: 消息ID, len: 数据长度
+static inline void proto_msg_set_head_meta(uint8_t* tx_buf, int msg_id, int len)
+{
+    tx_buf[HEAD_FIRST]  = FRAME_FIRST;
+    tx_buf[HEAD_SECOND] = FRAME_SECOND;
+    tx_buf[MSG_ID]      = msg_id;
+    tx_buf[LENGTH_HIGH] = len >> 8;
+    tx_buf[LENGTH_LOW]  = len & 0xff;
+}
+
+// 填充并发送消息头
+// tx_buf: 缓存指针, msg_id: 消息ID
+// len: 数据长度, data: 数据指针
+static void proto_msg_send_head(uint8_t* tx_buf, int msg_id, int len, uint8_t* data)
+{
+    proto_msg_set_head_meta(tx_buf, msg_id, len);
+    memcpy(&tx_buf[DATA_START], data, len);
+    tx_buf[DATA_START + len] = get_check_sum(&tx_buf[MSG_ID], len + 3);
+    protocol_send(tx_buf, len + 6);
+}
+
+// 填充并发送消息头，支持可变参数
+// tx_buf: 缓存指针, msg_id: 消息ID
+// n: 可变参数个数(即数据长度), ...: 可变参数形式的数据
+static void proto_msg_send_head_n(uint8_t* tx_buf, int msg_id, int n, ...)
+{
+    proto_msg_set_head_meta(tx_buf, msg_id, n);
+
+    va_list valist;
+    va_start(valist, n);
+    for (int i = 0; i < n; ++i) {
+        tx_buf[DATA_START + i] = (uint8_t)va_arg(valist, int);
+    }
+    tx_buf[DATA_START + n] = get_check_sum(&tx_buf[MSG_ID], n + 3);
+    protocol_send(tx_buf, n + 6);
+    va_end(valist);
+}
+
+// 填充并发送消息头，支持可变参数和额外的数据指针，填充顺序为：可变参数 --> 额外数据
+// tx_buf: 缓存指针, msg_id: 消息ID
+// extra_len: 额外数据的长度, extra_data: 额外的数据指针
+// n: 可变参数个数(即基础数据长度), ...: 可变参数形式的基础数据
+static void proto_msg_send_head_n_extra(uint8_t* tx_buf, int msg_id, int extra_len,
+                                        uint8_t* extra_data, int n, ...)
+{
+    int len = n + extra_len;
+    proto_msg_set_head_meta(tx_buf, msg_id, len);
+
+    va_list valist;
+    va_start(valist, n);
+    for (int i = 0; i < n; ++i) {
+        tx_buf[DATA_START + i] = (uint8_t)va_arg(valist, int);
+    }
+    memcpy(&tx_buf[DATA_START + n], extra_data, extra_len);
+    tx_buf[DATA_START + len] = get_check_sum(&tx_buf[MSG_ID], len + 3);
+    protocol_send(tx_buf, len + 6);
+    va_end(valist);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_getstatus
+功能描述 : 获取模组状态
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_getstatus(MR_STATUS_E result)
+{
+    proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_REPLY, 3, MID_GETSTATUS, result,
+                          g_device_running_state.status);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_reset
+功能描述 : 获取模组状态
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_reset(MR_STATUS_E result)
+{
+    proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_REPLY, 2, result,
+                          g_device_running_state.status);
+}
+
+/*****************************************************************************
+函数名称 : msg_init_encryption
+功能描述 : 进入加密模式
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_init_encryption(MR_STATUS_E result)
+{
+    uint8_t device_id[32] = {0xB9, 0x87, 0x85, 0xD6, 0xD6, 0xD1, 0xA6, 0x72, 0xB6, 0xA4, 0x21,
+                             0xB7, 0xAD, 0x7E, 0x0F, 0x98, 0x83, 0xBA, 0x62, 0x5B, 0x52, 0x83,
+                             0x50, 0x2C, 0xC7, 0x4A, 0xF9, 0xAE, 0x2C, 0x2F, 0x84, 0x03};
+    proto_msg_send_head((uint8_t*)g_potocol_tx_buf, MID_REPLY, sizeof(device_id),
+                        (uint8_t*)device_id);
+}
+
+/*****************************************************************************
+函数名称 : msg_set_release_enc_key
+功能描述 : 设置加密规则
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_set_release_enc_key(MR_STATUS_E result)
+{
+    proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_REPLY, 2, MID_SET_RELEASE_ENC_KEY,
+                          result);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_upload_image
+功能描述 : IMAGE消息发送
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_upload_image(MR_STATUS_E result)
+{
+    uint8_t* image_data = (uint8_t*)malloc(4000);
+    if (!image_data)
+        return;
+    proto_msg_send_head_n_extra((uint8_t*)g_potocol_tx_buf, MID_IMAGE, 4000, image_data, 2,
+                                MID_UPLOADIMAGE, result);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_snap_image
+功能描述 : IMAGE消息发送
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_snap_image(MR_STATUS_E result)
+{
+    proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_REPLY, 2, MID_SNAPIMAGE, result);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_get_saved_image
+功能描述 : IMAGE消息发送
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_get_saved_image(MR_STATUS_E result, s_msg_reply_get_saved_image_data* res_msg)
+{
+    proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_REPLY, 6, MID_GETSAVEDIMAGE, result,
+                          res_msg->image_size[3], res_msg->image_size[2], res_msg->image_size[1],
+                          res_msg->image_size[0]);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_verify
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_verify(MR_STATUS_E result, s_msg_reply_verify_data* ret_msg)
+{
+    g_potocol_tx_buf[HEAD_FIRST]  = FRAME_FIRST;
+    g_potocol_tx_buf[HEAD_SECOND] = FRAME_SECOND;
+    g_potocol_tx_buf[MSG_ID]      = MID_REPLY;
+    unsigned short len            = 38;
+    if (MR_SUCCESS == result) {
+        g_potocol_tx_buf[LENGTH_HIGH]    = len >> 8;
+        g_potocol_tx_buf[LENGTH_LOW]     = len & 0xff;
+        g_potocol_tx_buf[DATA_START]     = MID_VERIFY;
+        g_potocol_tx_buf[DATA_START + 1] = result;
+        g_potocol_tx_buf[DATA_START + 2] = ret_msg->user_id_heb;
+        g_potocol_tx_buf[DATA_START + 3] = ret_msg->user_id_leb;
+        memcpy(&g_potocol_tx_buf[DATA_START + 4], ret_msg->user_name, USER_NAME_SIZE);
+        g_potocol_tx_buf[DATA_START + 36] = ret_msg->admin;
+        g_potocol_tx_buf[DATA_START + 37] = ret_msg->unlockStatus;
+        g_potocol_tx_buf[DATA_START + 38] =
+            get_check_sum((unsigned char*)g_potocol_tx_buf + 2, len + 3);
+        protocol_send((unsigned char*)g_potocol_tx_buf, len + 6);
+    } else {
+        len                              = 2;
+        g_potocol_tx_buf[LENGTH_HIGH]    = 0x00;
+        g_potocol_tx_buf[LENGTH_LOW]     = 0x02;
+        g_potocol_tx_buf[DATA_START]     = MID_VERIFY;
+        g_potocol_tx_buf[DATA_START + 1] = result;
+        g_potocol_tx_buf[DATA_START + 2] =
+            get_check_sum((unsigned char*)g_potocol_tx_buf + 2, len + 3);
+        protocol_send((unsigned char*)g_potocol_tx_buf, len + 6);
+    }
+}
+
+static void msg_reply_face_state(s_note_data_face* ret_msg)
+{
+    proto_msg_send_head_n(
+        (uint8_t*)g_potocol_tx_buf, MID_NOTE, 17, NID_FACE_STATE, ret_msg->state & 0xff,
+        ret_msg->state >> 8, ret_msg->left & 0xff, ret_msg->left >> 8, ret_msg->top & 0xff,
+        ret_msg->top >> 8, ret_msg->right & 0xff, ret_msg->right >> 8, ret_msg->bottom & 0xff,
+        ret_msg->bottom >> 8, ret_msg->yaw & 0xff, ret_msg->yaw >> 8, ret_msg->pitch & 0xff,
+        ret_msg->pitch >> 8, ret_msg->roll & 0xff, ret_msg->roll >> 8);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_enroll
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_enroll(MR_STATUS_E result, s_msg_reply_enroll_data* ret_msg)
+{
+    if (result == MR_SUCCESS) {
+        proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_REPLY, 5, MID_ENROLL, result,
+                              ret_msg->user_id_heb, ret_msg->user_id_leb, ret_msg->face_direction);
+    } else {
+        proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_REPLY, 2, MID_ENROLL, result);
+    }
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_enroll_single
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_enroll_single(MR_STATUS_E result, s_msg_reply_enroll_data* ret_msg)
+{
+    proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_REPLY, 5, MID_ENROLL_SINGLE, result,
+                          ret_msg->user_id_heb, ret_msg->user_id_leb, ret_msg->face_direction);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_deluser
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_deluser(MR_STATUS_E result)
+{
+    proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_REPLY, 2, MID_DELUSER, result);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_delall
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_delall(MR_STATUS_E result)
+{
+    proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_REPLY, 2, MID_DELALL, result);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_getuserinfo
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_getuserinfo(MR_STATUS_E result, s_msg_reply_getuserinfo_data* res_msg)
+{
+    proto_msg_send_head_n_extra((uint8_t*)g_potocol_tx_buf, MID_REPLY, USER_NAME_SIZE,
+                                (uint8_t*)res_msg->user_name, 4, MID_GETUSERINFO, result,
+                                res_msg->user_id_heb, res_msg->user_id_leb);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_facereset
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_facereset(MR_STATUS_E result)
+{
+    proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_REPLY, 2, MID_FACERESET, result);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_get_all_userid
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_get_all_userid(MR_STATUS_E result, s_msg_reply_all_userid_data* ret_msg)
+{
+    proto_msg_send_head_n_extra((uint8_t*)g_potocol_tx_buf, MID_REPLY, 100,
+                                (uint8_t*)ret_msg->user_id, 3, MID_GET_ALL_USERID, result,
+                                ret_msg->user_counts);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_enroll_itg
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_enroll_itg(MR_STATUS_E result, s_msg_reply_enroll_data* ret_msg)
+{
+    if (result == MR_SUCCESS) {
+        proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_REPLY, 5, MID_ENROLL_ITG, result,
+                              ret_msg->user_id_heb, ret_msg->user_id_leb, ret_msg->face_direction);
+    } else {
+        proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_REPLY, 2, MID_ENROLL_ITG, result);
+    }
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_get_version
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_get_version(MR_STATUS_E result, s_msg_reply_version_data* res_msg)
+{
+    proto_msg_send_head_n_extra((uint8_t*)g_potocol_tx_buf, MID_REPLY, VERSION_INFO_BUFFER_SIZE,
+                                (uint8_t*)res_msg->version_info, 2, MID_GET_VERSION, result);
+}
+
+// TODO: 从msg_reply_start_ota到msg_reply_upload_debug_info流程待补充，且需要重构
+/*****************************************************************************
+函数名称 : msg_reply_start_ota
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_start_ota(void)
+{
+    unsigned char check_sum          = 0;
+    unsigned short len               = 6;
+    g_potocol_tx_buf[HEAD_FIRST]     = 0xEF;
+    g_potocol_tx_buf[HEAD_SECOND]    = 0xAA;
+    g_potocol_tx_buf[MSG_ID]         = MID_REPLY;
+    g_potocol_tx_buf[LENGTH_HIGH]    = len >> 8;
+    g_potocol_tx_buf[LENGTH_LOW]     = len & 0xff;
+    g_potocol_tx_buf[DATA_START]     = MID_GET_LOGFILE;
+    g_potocol_tx_buf[DATA_START + 1] = MR_SUCCESS;
+
+    reply_get_saved_image_data.image_size[0] = 0x00;
+    reply_get_saved_image_data.image_size[1] = 0x00;
+    reply_get_saved_image_data.image_size[2] = 0x3B;
+    reply_get_saved_image_data.image_size[3] = 0x5B;
+    memcpy(&g_potocol_tx_buf[DATA_START + 2], reply_get_saved_image_data.image_size,
+           sizeof(s_msg_reply_get_saved_image_data));
+    // len += PROTOCOL_HEAD;
+    DEBUG_PRINT("len = %d\n", len);
+    check_sum                 = get_check_sum((unsigned char*)g_potocol_tx_buf + 2, len + 3);
+    g_potocol_tx_buf[len + 5] = check_sum;
+    //
+    protocol_send((unsigned char*)g_potocol_tx_buf, len + 6);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_stop_ota
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_stop_ota(void)
+{
+    unsigned char check_sum          = 0;
+    unsigned short len               = 6;
+    g_potocol_tx_buf[HEAD_FIRST]     = 0xEF;
+    g_potocol_tx_buf[HEAD_SECOND]    = 0xAA;
+    g_potocol_tx_buf[MSG_ID]         = MID_REPLY;
+    g_potocol_tx_buf[LENGTH_HIGH]    = len >> 8;
+    g_potocol_tx_buf[LENGTH_LOW]     = len & 0xff;
+    g_potocol_tx_buf[DATA_START]     = MID_GET_LOGFILE;
+    g_potocol_tx_buf[DATA_START + 1] = MR_SUCCESS;
+
+    reply_get_saved_image_data.image_size[0] = 0x00;
+    reply_get_saved_image_data.image_size[1] = 0x00;
+    reply_get_saved_image_data.image_size[2] = 0x3B;
+    reply_get_saved_image_data.image_size[3] = 0x5B;
+    memcpy(&g_potocol_tx_buf[DATA_START + 2], reply_get_saved_image_data.image_size,
+           sizeof(s_msg_reply_get_saved_image_data));
+    // len += PROTOCOL_HEAD;
+    DEBUG_PRINT("len = %d\n", len);
+    check_sum                 = get_check_sum((unsigned char*)g_potocol_tx_buf + 2, len + 3);
+    g_potocol_tx_buf[len + 5] = check_sum;
+    //
+    protocol_send((unsigned char*)g_potocol_tx_buf, len + 6);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_get_ota_status
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_get_ota_status(void)
+{
+    unsigned char check_sum          = 0;
+    unsigned short len               = 6;
+    g_potocol_tx_buf[HEAD_FIRST]     = 0xEF;
+    g_potocol_tx_buf[HEAD_SECOND]    = 0xAA;
+    g_potocol_tx_buf[MSG_ID]         = MID_REPLY;
+    g_potocol_tx_buf[LENGTH_HIGH]    = len >> 8;
+    g_potocol_tx_buf[LENGTH_LOW]     = len & 0xff;
+    g_potocol_tx_buf[DATA_START]     = MID_GET_LOGFILE;
+    g_potocol_tx_buf[DATA_START + 1] = MR_SUCCESS;
+
+    reply_get_saved_image_data.image_size[0] = 0x00;
+    reply_get_saved_image_data.image_size[1] = 0x00;
+    reply_get_saved_image_data.image_size[2] = 0x3B;
+    reply_get_saved_image_data.image_size[3] = 0x5B;
+    memcpy(&g_potocol_tx_buf[DATA_START + 2], reply_get_saved_image_data.image_size,
+           sizeof(s_msg_reply_get_saved_image_data));
+    // len += PROTOCOL_HEAD;
+    DEBUG_PRINT("len = %d\n", len);
+    check_sum                 = get_check_sum((unsigned char*)g_potocol_tx_buf + 2, len + 3);
+    g_potocol_tx_buf[len + 5] = check_sum;
+    //
+    protocol_send((unsigned char*)g_potocol_tx_buf, len + 6);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_ota_header
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_ota_header(void)
+{
+    unsigned char check_sum          = 0;
+    unsigned short len               = 6;
+    g_potocol_tx_buf[HEAD_FIRST]     = 0xEF;
+    g_potocol_tx_buf[HEAD_SECOND]    = 0xAA;
+    g_potocol_tx_buf[MSG_ID]         = MID_REPLY;
+    g_potocol_tx_buf[LENGTH_HIGH]    = len >> 8;
+    g_potocol_tx_buf[LENGTH_LOW]     = len & 0xff;
+    g_potocol_tx_buf[DATA_START]     = MID_GET_LOGFILE;
+    g_potocol_tx_buf[DATA_START + 1] = MR_SUCCESS;
+
+    reply_get_saved_image_data.image_size[0] = 0x00;
+    reply_get_saved_image_data.image_size[1] = 0x00;
+    reply_get_saved_image_data.image_size[2] = 0x3B;
+    reply_get_saved_image_data.image_size[3] = 0x5B;
+    memcpy(&g_potocol_tx_buf[DATA_START + 2], reply_get_saved_image_data.image_size,
+           sizeof(s_msg_reply_get_saved_image_data));
+    // len += PROTOCOL_HEAD;
+    DEBUG_PRINT("len = %d\n", len);
+    check_sum                 = get_check_sum((unsigned char*)g_potocol_tx_buf + 2, len + 3);
+    g_potocol_tx_buf[len + 5] = check_sum;
+    //
+    protocol_send((unsigned char*)g_potocol_tx_buf, len + 6);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_ota_packet
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_ota_packet(void)
+{
+    unsigned char check_sum          = 0;
+    unsigned short len               = 6;
+    g_potocol_tx_buf[HEAD_FIRST]     = 0xEF;
+    g_potocol_tx_buf[HEAD_SECOND]    = 0xAA;
+    g_potocol_tx_buf[MSG_ID]         = MID_REPLY;
+    g_potocol_tx_buf[LENGTH_HIGH]    = len >> 8;
+    g_potocol_tx_buf[LENGTH_LOW]     = len & 0xff;
+    g_potocol_tx_buf[DATA_START]     = MID_GET_LOGFILE;
+    g_potocol_tx_buf[DATA_START + 1] = MR_SUCCESS;
+
+    reply_get_saved_image_data.image_size[0] = 0x00;
+    reply_get_saved_image_data.image_size[1] = 0x00;
+    reply_get_saved_image_data.image_size[2] = 0x3B;
+    reply_get_saved_image_data.image_size[3] = 0x5B;
+    memcpy(&g_potocol_tx_buf[DATA_START + 2], reply_get_saved_image_data.image_size,
+           sizeof(s_msg_reply_get_saved_image_data));
+    // len += PROTOCOL_HEAD;
+    DEBUG_PRINT("len = %d\n", len);
+    check_sum                 = get_check_sum((unsigned char*)g_potocol_tx_buf + 2, len + 3);
+    g_potocol_tx_buf[len + 5] = check_sum;
+    //
+    protocol_send((unsigned char*)g_potocol_tx_buf, len + 6);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_config_baudrate
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_config_baudrate(void)
+{
+    unsigned char check_sum          = 0;
+    unsigned short len               = 6;
+    g_potocol_tx_buf[HEAD_FIRST]     = 0xEF;
+    g_potocol_tx_buf[HEAD_SECOND]    = 0xAA;
+    g_potocol_tx_buf[MSG_ID]         = MID_REPLY;
+    g_potocol_tx_buf[LENGTH_HIGH]    = len >> 8;
+    g_potocol_tx_buf[LENGTH_LOW]     = len & 0xff;
+    g_potocol_tx_buf[DATA_START]     = MID_GET_LOGFILE;
+    g_potocol_tx_buf[DATA_START + 1] = MR_SUCCESS;
+
+    reply_get_saved_image_data.image_size[0] = 0x00;
+    reply_get_saved_image_data.image_size[1] = 0x00;
+    reply_get_saved_image_data.image_size[2] = 0x3B;
+    reply_get_saved_image_data.image_size[3] = 0x5B;
+    memcpy(&g_potocol_tx_buf[DATA_START + 2], reply_get_saved_image_data.image_size,
+           sizeof(s_msg_reply_get_saved_image_data));
+    // len += PROTOCOL_HEAD;
+    DEBUG_PRINT("len = %d\n", len);
+    check_sum                 = get_check_sum((unsigned char*)g_potocol_tx_buf + 2, len + 3);
+    g_potocol_tx_buf[len + 5] = check_sum;
+    //
+    protocol_send((unsigned char*)g_potocol_tx_buf, len + 6);
+}
+
+/*****************************************************************************
+函数名称 : msg_snap_image
+功能描述 : IMAGE消息发送
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_get_logfile(void)
+{
+    proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_REPLY, 6, MID_GET_LOGFILE, MR_SUCCESS,
+                          0x00, 0x00, 0x3B, 0x5B);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_upload_logfile
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_upload_logfile(void)
+{
+    unsigned char check_sum          = 0;
+    unsigned short len               = 6;
+    g_potocol_tx_buf[HEAD_FIRST]     = 0xEF;
+    g_potocol_tx_buf[HEAD_SECOND]    = 0xAA;
+    g_potocol_tx_buf[MSG_ID]         = MID_REPLY;
+    g_potocol_tx_buf[LENGTH_HIGH]    = len >> 8;
+    g_potocol_tx_buf[LENGTH_LOW]     = len & 0xff;
+    g_potocol_tx_buf[DATA_START]     = MID_GET_LOGFILE;
+    g_potocol_tx_buf[DATA_START + 1] = MR_SUCCESS;
+
+    reply_get_saved_image_data.image_size[0] = 0x00;
+    reply_get_saved_image_data.image_size[1] = 0x00;
+    reply_get_saved_image_data.image_size[2] = 0x3B;
+    reply_get_saved_image_data.image_size[3] = 0x5B;
+    memcpy(&g_potocol_tx_buf[DATA_START + 2], reply_get_saved_image_data.image_size,
+           sizeof(s_msg_reply_get_saved_image_data));
+    // len += PROTOCOL_HEAD;
+    DEBUG_PRINT("len = %d\n", len);
+    check_sum                 = get_check_sum((unsigned char*)g_potocol_tx_buf + 2, len + 3);
+    g_potocol_tx_buf[len + 5] = check_sum;
+    //
+    protocol_send((unsigned char*)g_potocol_tx_buf, len + 6);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_set_threshold_level
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_set_threshold_level(MR_STATUS_E result)
+{
+    proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_REPLY, 2, MID_SET_THRESHOLD_LEVEL,
+                          result);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_powerdown
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_powerdown(MR_STATUS_E result)
+{
+    proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_REPLY, 2, MID_POWERDOWN, result);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_demomode
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_demomode(MR_STATUS_E result)
+{
+    proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_REPLY, 2, MID_DEMOMODE, result);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_debug_mode
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_debug_mode(void)
+{
+    unsigned char check_sum          = 0;
+    unsigned short len               = 6;
+    g_potocol_tx_buf[HEAD_FIRST]     = 0xEF;
+    g_potocol_tx_buf[HEAD_SECOND]    = 0xAA;
+    g_potocol_tx_buf[MSG_ID]         = MID_REPLY;
+    g_potocol_tx_buf[LENGTH_HIGH]    = len >> 8;
+    g_potocol_tx_buf[LENGTH_LOW]     = len & 0xff;
+    g_potocol_tx_buf[DATA_START]     = MID_GET_LOGFILE;
+    g_potocol_tx_buf[DATA_START + 1] = MR_SUCCESS;
+
+    reply_get_saved_image_data.image_size[0] = 0x00;
+    reply_get_saved_image_data.image_size[1] = 0x00;
+    reply_get_saved_image_data.image_size[2] = 0x3B;
+    reply_get_saved_image_data.image_size[3] = 0x5B;
+    memcpy(&g_potocol_tx_buf[DATA_START + 2], reply_get_saved_image_data.image_size,
+           sizeof(s_msg_reply_get_saved_image_data));
+    // len += PROTOCOL_HEAD;
+    DEBUG_PRINT("len = %d\n", len);
+    check_sum                 = get_check_sum((unsigned char*)g_potocol_tx_buf + 2, len + 3);
+    g_potocol_tx_buf[len + 5] = check_sum;
+    //
+    protocol_send((unsigned char*)g_potocol_tx_buf, len + 6);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_get_debug_info
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_get_debug_info(void)
+{
+    unsigned char check_sum          = 0;
+    unsigned short len               = 6;
+    g_potocol_tx_buf[HEAD_FIRST]     = 0xEF;
+    g_potocol_tx_buf[HEAD_SECOND]    = 0xAA;
+    g_potocol_tx_buf[MSG_ID]         = MID_REPLY;
+    g_potocol_tx_buf[LENGTH_HIGH]    = len >> 8;
+    g_potocol_tx_buf[LENGTH_LOW]     = len & 0xff;
+    g_potocol_tx_buf[DATA_START]     = MID_GET_LOGFILE;
+    g_potocol_tx_buf[DATA_START + 1] = MR_SUCCESS;
+
+    reply_get_saved_image_data.image_size[0] = 0x00;
+    reply_get_saved_image_data.image_size[1] = 0x00;
+    reply_get_saved_image_data.image_size[2] = 0x3B;
+    reply_get_saved_image_data.image_size[3] = 0x5B;
+    memcpy(&g_potocol_tx_buf[DATA_START + 2], reply_get_saved_image_data.image_size,
+           sizeof(s_msg_reply_get_saved_image_data));
+    // len += PROTOCOL_HEAD;
+    DEBUG_PRINT("len = %d\n", len);
+    check_sum                 = get_check_sum((unsigned char*)g_potocol_tx_buf + 2, len + 3);
+    g_potocol_tx_buf[len + 5] = check_sum;
+    //
+    protocol_send((unsigned char*)g_potocol_tx_buf, len + 6);
+}
+
+/*****************************************************************************
+函数名称 : msg_reply_upload_debug_info
+功能描述 : 回复验证
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_upload_debug_info(void)
+{
+    unsigned char check_sum          = 0;
+    unsigned short len               = 6;
+    g_potocol_tx_buf[HEAD_FIRST]     = 0xEF;
+    g_potocol_tx_buf[HEAD_SECOND]    = 0xAA;
+    g_potocol_tx_buf[MSG_ID]         = MID_REPLY;
+    g_potocol_tx_buf[LENGTH_HIGH]    = len >> 8;
+    g_potocol_tx_buf[LENGTH_LOW]     = len & 0xff;
+    g_potocol_tx_buf[DATA_START]     = MID_GET_LOGFILE;
+    g_potocol_tx_buf[DATA_START + 1] = MR_SUCCESS;
+
+    reply_get_saved_image_data.image_size[0] = 0x00;
+    reply_get_saved_image_data.image_size[1] = 0x00;
+    reply_get_saved_image_data.image_size[2] = 0x3B;
+    reply_get_saved_image_data.image_size[3] = 0x5B;
+    memcpy(&g_potocol_tx_buf[DATA_START + 2], reply_get_saved_image_data.image_size,
+           sizeof(s_msg_reply_get_saved_image_data));
+    // len += PROTOCOL_HEAD;
+    DEBUG_PRINT("len = %d\n", len);
+    check_sum                 = get_check_sum((unsigned char*)g_potocol_tx_buf + 2, len + 3);
+    g_potocol_tx_buf[len + 5] = check_sum;
+    //
+    protocol_send((unsigned char*)g_potocol_tx_buf, len + 6);
+}
+
+static void msg_reply_get_hardware(MR_STATUS_E result, s_msg_reply_get_hardware_data* ret_msg)
+{
+    proto_msg_send_head_n_extra((uint8_t*)g_potocol_tx_buf, MID_REPLY, 32, (uint8_t*)ret_msg->info,
+                                2, CVI_MID_GET_HARDWARE, result);
+}
+
+static void msg_reply_write_license(MR_STATUS_E result)
+{
+    proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_REPLY, 2, CVI_MID_WRITE_LICENSE, result);
+}
+
+// /*****************************************************************************
+// 函数名称 : msg_reply_demo_mode
+// 功能描述 : 回复验证
+// 输入参数 : 无
+// 返回参数 : 无
+// *****************************************************************************/
+// static void msg_reply_demo_mode(void)
+// {
+//   unsigned char check_sum = 0;
+//   unsigned short len = 6;
+//   g_potocol_tx_buf[HEAD_FIRST] = 0xEF;
+//   g_potocol_tx_buf[HEAD_SECOND] = 0xAA;
+//   g_potocol_tx_buf[MSG_ID] = MID_REPLY;
+//   g_potocol_tx_buf[LENGTH_HIGH] = len >> 8;
+//   g_potocol_tx_buf[LENGTH_LOW] = len & 0xff;
+//   g_potocol_tx_buf[DATA_START] = MID_GET_LOGFILE;
+//   g_potocol_tx_buf[DATA_START+1] = MR_SUCCESS;
+
+//   reply_get_saved_image_data.image_size[0] = 0x00;
+//   reply_get_saved_image_data.image_size[1] = 0x00;
+//   reply_get_saved_image_data.image_size[2] = 0x3B;
+//   reply_get_saved_image_data.image_size[3] = 0x5B;
+//   memcpy(&g_potocol_tx_buf[DATA_START+2],reply_get_saved_image_data.image_size,
+//   sizeof(s_msg_reply_get_saved_image_data));
+//   // len += PROTOCOL_HEAD;
+//   DEBUG_PRINT("len = %d\n",len);
+//   check_sum = get_check_sum((unsigned char *)g_potocol_tx_buf + 2, len + 3);
+//   g_potocol_tx_buf[len + 5] = check_sum;
+//   //
+//   protocol_send((unsigned char *)g_potocol_tx_buf, len+6);
+// }
+
+/*****************************************************************************
+函数名称 : msg_reply_getlibrary_version
+功能描述 : 获取算法库版本
+输入参数 : 无
+返回参数 : 无
+*****************************************************************************/
+static void msg_reply_getlibrary_version(s_msg_reply_library_version_data* res_msg)
+{
+    proto_msg_send_head((uint8_t*)g_potocol_tx_buf, MID_GETLIBRARY_VERSION, 20,
+                        (uint8_t*)res_msg->library_version_info);
+}
+
+static void msg_reply_ready(void)
+{
+    proto_msg_send_head_n((uint8_t*)g_potocol_tx_buf, MID_NOTE, 1, NID_READY);
+}
+
+static void do_mid_enroll_single(void)
+{
+    MR_STATUS_E result = MR_FAILED4_UNKNOWNREASON;
+    s_msg_enroll_data msg_enroll_data;
+    s_msg_reply_enroll_data reply_enroll_data;
+    msg_enroll_data.admin = g_potocol_rx_buf[DATA_START];
+    memcpy(msg_enroll_data.user_name, g_potocol_rx_buf + DATA_START + 1, 32);
+    msg_enroll_data.timeout = g_potocol_rx_buf[DATA_START + 34];
+    if (NULL != g_protocol_handles.enroll_single) {
+        /* 启动note */
+        upgrade_service_status(SS_NID_FACE_STATE, 1);
+        result = g_protocol_handles.enroll_single(&msg_enroll_data, &reply_enroll_data);
+        /* 停止note */
+        upgrade_service_status(SS_SLEEP, 1);
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("enroll_single is NULL!\n");
+    }
+    msg_reply_enroll_single(result, &reply_enroll_data);
+}
+
+static uint8_t enroll_direct = 0;
+static void do_mid_enroll(void)
+{
+    MR_STATUS_E result = MR_FAILED4_UNKNOWNREASON;
+    s_msg_enroll req_msg;
+    s_msg_reply_enroll_data res_msg;
+    req_msg.admin = g_potocol_rx_buf[DATA_START];
+    memcpy(req_msg.user_name, g_potocol_rx_buf + DATA_START + 1, 32);
+    req_msg.face_direction = g_potocol_rx_buf[DATA_START + 33];
+    if (req_msg.face_direction == FACE_DIRECTION_MIDDLE) {
+        enroll_direct = 0x0;
+    }
+    printf("req_msg.face_direction = %d\n", req_msg.face_direction);
+    req_msg.timeout = g_potocol_rx_buf[DATA_START + 34];
+    if (NULL != g_protocol_handles.enroll) {
+        /* 启动note */
+        upgrade_service_status(SS_NID_FACE_STATE, 1);
+        result = g_protocol_handles.enroll(&req_msg, &res_msg);
+        /* 停止note */
+        upgrade_service_status(SS_SLEEP, 1);
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("enroll is NULL!\n");
+    }
+    printf("res_msg.face_direction = %d\n", res_msg.face_direction);
+    printf("enroll_direct = %d\n", enroll_direct);
+    res_msg.face_direction += enroll_direct;
+    enroll_direct = res_msg.face_direction;
+    msg_reply_enroll(result, &res_msg);
+}
+
+static void do_mid_enroll_itg(void)
+{
+    MR_STATUS_E result = MR_FAILED4_UNKNOWNREASON;
+    s_msg_enroll_itg req_msg;
+    s_msg_reply_enroll_data res_msg;
+
+    req_msg.admin = g_potocol_rx_buf[DATA_START];
+    memcpy(req_msg.user_name, g_potocol_rx_buf + DATA_START + 1, USER_NAME_SIZE);
+    req_msg.face_direction   = g_potocol_rx_buf[DATA_START + 33];
+    req_msg.enroll_type      = g_potocol_rx_buf[DATA_START + 34];
+    req_msg.enable_duplicate = g_potocol_rx_buf[DATA_START + 35];
+    req_msg.timeout          = g_potocol_rx_buf[DATA_START + 36];
+
+    if (NULL != g_protocol_handles.enroll_itg) {
+        /* 启动note */
+        upgrade_service_status(SS_NID_FACE_STATE, 1);
+        result = g_protocol_handles.enroll_itg(&req_msg, &res_msg);
+        /* 停止note */
+        upgrade_service_status(SS_SLEEP, 1);
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("enroll_itg is NULL!\n");
+    }
+
+    msg_reply_enroll_itg(result, &res_msg);
+}
+
+#define __ASM_STR(x) #x
+#define csr_read()                                                                   \
+    ({                                                                               \
+        register unsigned long __v;                                                  \
+        __asm__ __volatile__("csrr %0, " __ASM_STR(0xc01) : "=r"(__v) : : "memory"); \
+        __v / 25 / 1000;                                                             \
+    })
+
+static void do_mid_verify(void)
+{
+    MR_STATUS_E result = MR_FAILED4_UNKNOWNREASON;
+    s_msg_reply_verify_data res_msg;
+    s_msg_verify_data req_msg;
+
+    req_msg.pd_rightaway = g_potocol_rx_buf[DATA_START];
+    req_msg.timeout      = g_potocol_rx_buf[DATA_START + 1];
+
+    if (NULL != g_protocol_handles.verify) {
+        /* 启动note */
+        upgrade_service_status(SS_NID_FACE_STATE, 1);
+        result = g_protocol_handles.verify(&req_msg, &res_msg);
+        /* 暂停note */
+        upgrade_service_status(SS_SLEEP, 1);
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("verify is NULL!\n");
+    }
+    printf("is_verify_ok:%d timer %lu \n", result, csr_read());
+    msg_reply_verify(result, &res_msg);
+}
+
+static void do_nid_face_state(void)
+{
+    s_note_data_face res_msg;
+    if (NULL != g_protocol_handles.get_face_state) {
+        g_protocol_handles.get_face_state(&res_msg);
+    } else {
+        printf("get_face_state is NULL!\n");
+    }
+    msg_reply_face_state(&res_msg);
+}
+
+static void do_mid_get_all_userid(void)
+{
+    MR_STATUS_E result = MR_FAILED4_UNKNOWNREASON;
+    s_msg_reply_all_userid_data ret_msg;
+    memset(&ret_msg, 0, sizeof(s_msg_reply_all_userid_data));
+    if (NULL != g_protocol_handles.get_all_userid) {
+        result = g_protocol_handles.get_all_userid(&ret_msg);
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("get_all_userid is NULL!\n");
+    }
+    printf("user_counts:%d\n", ret_msg.user_counts);
+    msg_reply_get_all_userid(result, &ret_msg);
+}
+
+static void do_mid_deluser(void)
+{
+    MR_STATUS_E result = MR_FAILED4_UNKNOWNREASON;
+    s_msg_deluser_data req_msg;
+    req_msg.user_id_heb = g_potocol_rx_buf[DATA_START];
+    req_msg.user_id_leb = g_potocol_rx_buf[DATA_START + 1];
+    if (NULL != g_protocol_handles.del_user) {
+        result = g_protocol_handles.del_user(&req_msg);
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("del_user is NULL!\n");
+    }
+    msg_reply_deluser(result);
+}
+
+static void do_mid_delall(void)
+{
+    MR_STATUS_E result = MR_FAILED4_UNKNOWNREASON;
+    if (NULL != g_protocol_handles.del_all) {
+        result = g_protocol_handles.del_all();
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("del_all is NULL!\n");
+    }
+    msg_reply_delall(result);
+}
+
+static void do_mid_get_hardware(void)
+{
+    MR_STATUS_E result = MR_FAILED4_UNKNOWNREASON;
+    s_msg_reply_get_hardware_data res_msg;
+    memset(&res_msg, 0, sizeof(s_msg_reply_get_hardware_data));
+    if (NULL != g_protocol_handles.get_hardware) {
+        result = g_protocol_handles.get_hardware(&res_msg);
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("get_hardware is NULL!\n");
+    }
+    msg_reply_get_hardware(result, &res_msg);
+}
+
+static void do_mid_write_license(void)
+{
+    MR_STATUS_E result = MR_FAILED4_UNKNOWNREASON;
+    uint16_t len       = (g_potocol_rx_buf[3] << 8) | (g_potocol_rx_buf[4]);
+    if (NULL != g_protocol_handles.write_license) {
+        result = g_protocol_handles.write_license(g_potocol_rx_buf + 5, len);
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("write_license is NULL!\n");
+    }
+    msg_reply_write_license(result);
+}
+
+static void do_mid_capture_image(void)
+{
+    MR_STATUS_E result = MR_FAILED4_UNKNOWNREASON;
+    uint8_t rgb_num    = g_potocol_rx_buf[DATA_START];
+    uint8_t ir_num     = g_potocol_rx_buf[DATA_START + 1];
+    if (NULL != g_protocol_handles.set_image_num) {
+        result = g_protocol_handles.set_image_num(rgb_num, ir_num);
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("set_image_num is NULL!\n");
+    }
+    printf("do_mid_get_dumpimage result = %d\n", result);
+}
+
+/**
+ * @brief 设置加密规则, 加密功能在协议层实现，不提供接口给应用层
+ *
+ */
+static void do_mid_set_release_enc_key(void)
+{
+    MR_STATUS_E result          = MR_SUCCESS;
+    static uint32_t key_has_set = 0;
+    memcpy(g_enc_key_number_data.enc_key_number, g_potocol_rx_buf + 5, 16);
+
+    /* 表示KEY曾经已设置过 */
+    if (key_has_set) {
+        result = MR_REJECTED;
+    }
+
+    if (result == MR_SUCCESS) {
+        key_has_set = 1;
+    }
+    msg_reply_set_release_enc_key(result);
+}
+
+/**
+ * @brief 进入加密模式, 加密功能在协议层实现，不提供接口给应用层
+ *
+ */
+static void do_mid_init_encryption(void)
+{
+    MR_STATUS_E result = MR_SUCCESS;
+
+    memcpy(g_init_encryption_data_v3.seed, g_potocol_rx_buf + DATA_START, 4);
+    g_init_encryption_data_v3.mode = g_potocol_rx_buf[DATA_START + 4];
+    memcpy(g_init_encryption_data_v3.crttime, g_potocol_rx_buf + DATA_START + 5, 4);
+
+    /* s_msg_reply_init_encryption_data */
+
+    msg_reply_init_encryption(result);
+}
+
+static void do_mid_reset(void)
+{
+    MR_STATUS_E result = MR_SUCCESS;
+    printf("g_protocol_handles.reset = %p\n", g_protocol_handles.reset);
+    if (NULL != g_protocol_handles.reset) {
+        result = g_protocol_handles.reset();
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("reset is NULL!\n");
+    }
+    g_device_running_state.status = MS_STANDBY;
+    msg_reply_reset(result);
+}
+
+static void do_mid_get_status(void)
+{
+    MR_STATUS_E result = MR_SUCCESS;
+    if (NULL != g_protocol_handles.get_status) {
+        result = g_protocol_handles.get_status(&g_device_running_state);
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("get_status is NULL!\n");
+    }
+    msg_reply_getstatus(result);
+}
+
+static void do_mid_snap_image(void)
+{
+    MR_STATUS_E result = MR_SUCCESS;
+    s_msg_snap_image_data req_msg;
+    if (NULL != g_protocol_handles.snap_image) {
+        result = g_protocol_handles.snap_image(&req_msg);
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("snap_image is NULL!\n");
+    }
+    msg_reply_snap_image(result);
+}
+
+static void do_mid_get_saved_iamge(void)
+{
+    MR_STATUS_E result = MR_SUCCESS;
+    s_msg_get_saved_image_data req_msg;
+    s_msg_reply_get_saved_image_data res_msg;
+
+    req_msg.image_number = g_potocol_rx_buf[DATA_START];
+    if (NULL != g_protocol_handles.get_saved_iamge) {
+        result = g_protocol_handles.get_saved_iamge(&req_msg, &res_msg);
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("get_saved_iamge is NULL!\n");
+    }
+
+    msg_reply_get_saved_image(result, &res_msg);
+}
+
+static void do_mid_upload_iamge(void)
+{
+    MR_STATUS_E result = MR_SUCCESS;
+    s_msg_upload_image_data req_msg;
+
+    req_msg.upload_image_offset[3] = g_potocol_rx_buf[DATA_START];
+    req_msg.upload_image_offset[2] = g_potocol_rx_buf[DATA_START + 1];
+    req_msg.upload_image_offset[1] = g_potocol_rx_buf[DATA_START + 2];
+    req_msg.upload_image_offset[0] = g_potocol_rx_buf[DATA_START + 3];
+    req_msg.upload_image_size[3]   = g_potocol_rx_buf[DATA_START + 4];
+    req_msg.upload_image_size[2]   = g_potocol_rx_buf[DATA_START + 5];
+    req_msg.upload_image_size[1]   = g_potocol_rx_buf[DATA_START + 6];
+    req_msg.upload_image_size[0]   = g_potocol_rx_buf[DATA_START + 7];
+    /* TODO: 如何获取图像 */
+    if (NULL != g_protocol_handles.upload_image) {
+        result = g_protocol_handles.upload_image(&req_msg);
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("upload_image is NULL!\n");
+    }
+    msg_reply_upload_image(result);
+}
+
+static void do_mid_get_library_version(void)
+{
+    s_msg_reply_library_version_data res_msg;
+    memset(&res_msg, 0, sizeof(s_msg_reply_library_version_data));
+    if (NULL != g_protocol_handles.get_library_version) {
+        g_protocol_handles.get_library_version(&res_msg);
+    } else {
+        printf("get_library_version is NULL!\n");
+    }
+    msg_reply_getlibrary_version(&res_msg);
+}
+
+static void do_mid_get_user_info(void)
+{
+    MR_STATUS_E result = MR_SUCCESS;
+    s_msg_getuserinfo_data req_msg;
+    s_msg_reply_getuserinfo_data res_msg;
+
+    req_msg.user_id_heb = g_potocol_rx_buf[DATA_START];
+    req_msg.user_id_leb = g_potocol_rx_buf[DATA_START + 1];
+    memset(&res_msg, 0, sizeof(s_msg_reply_getuserinfo_data));
+    if (NULL != g_protocol_handles.get_user_info) {
+        result = g_protocol_handles.get_user_info(&req_msg, &res_msg);
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("get_user_info is NULL!\n");
+    }
+    msg_reply_getuserinfo(result, &res_msg);
+}
+
+static void do_mid_face_reset(void)
+{
+    MR_STATUS_E result = MR_SUCCESS;
+    if (NULL != g_protocol_handles.face_reset) {
+        result = g_protocol_handles.face_reset();
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("face_reset is NULL!\n");
+    }
+    msg_reply_facereset(result);
+}
+
+static void do_mid_get_version(void)
+{
+    printf("g_protocol_handles.get_version = %p\n", g_protocol_handles.get_version);
+    MR_STATUS_E result = MR_SUCCESS;
+    s_msg_reply_version_data res_msg;
+    memset(&res_msg, 0, sizeof(s_msg_reply_version_data));
+    if (NULL != g_protocol_handles.get_version) {
+        result = g_protocol_handles.get_version(&res_msg);
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("get_version is NULL!\n");
+    }
+    msg_reply_get_version(result, &res_msg);
+}
+
+static void do_mid_set_threshold_level(void)
+{
+    MR_STATUS_E result = MR_SUCCESS;
+    s_msg_algo_threshold_level res_msg;
+    if (NULL != g_protocol_handles.set_threshold_level) {
+        result = g_protocol_handles.set_threshold_level(&res_msg);
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("set_threshold_level is NULL!\n");
+    }
+    msg_reply_set_threshold_level(result);
+}
+
+static void do_mid_power_down(void)
+{
+    MR_STATUS_E result = MR_SUCCESS;
+    if (NULL != g_protocol_handles.power_down) {
+        result = g_protocol_handles.power_down();
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("set_threshold_level is NULL!\n");
+    }
+    msg_reply_powerdown(result);
+}
+
+static void do_mid_demo_mode(void)
+{
+    MR_STATUS_E result = MR_SUCCESS;
+    uint8_t mode       = g_potocol_rx_buf[DATA_START];
+    if (NULL != g_protocol_handles.demo_mode) {
+        result = g_protocol_handles.demo_mode(mode);
+    } else {
+        result = MR_FAILED4_UNKNOWNREASON;
+        printf("set_threshold_level is NULL!\n");
+    }
+    msg_reply_demomode(result);
+}
+
+void register_protocol_handles(protocol_handles_t* handles)
+{
+    g_protocol_handles.verify              = handles->verify;
+    g_protocol_handles.get_all_userid      = handles->get_all_userid;
+    g_protocol_handles.get_library_version = handles->get_library_version;
+    g_protocol_handles.enroll_single       = handles->enroll_single;
+    g_protocol_handles.enroll              = handles->enroll;
+    g_protocol_handles.enroll_itg          = handles->enroll_itg;
+    g_protocol_handles.del_user            = handles->del_user;
+    g_protocol_handles.del_all             = handles->del_all;
+    g_protocol_handles.get_status          = handles->get_status;
+    g_protocol_handles.reset               = handles->reset;
+    g_protocol_handles.get_face_state      = handles->get_face_state;
+    g_protocol_handles.snap_image          = handles->snap_image;
+    g_protocol_handles.upload_image        = handles->upload_image;
+    g_protocol_handles.get_saved_iamge     = handles->get_saved_iamge;
+    g_protocol_handles.get_all_userid      = handles->get_all_userid;
+    g_protocol_handles.face_reset          = handles->face_reset;
+    g_protocol_handles.get_version         = handles->get_version;
+    g_protocol_handles.set_threshold_level = handles->set_threshold_level;
+    g_protocol_handles.power_down          = handles->power_down;
+    g_protocol_handles.demo_mode           = handles->demo_mode;
+    g_protocol_handles.get_hardware        = handles->get_hardware;
+    g_protocol_handles.write_license       = handles->write_license;
+    g_protocol_handles.set_image_num       = handles->set_image_num;
+}
+
+/*****************************************************************************
+函数名称 : protocol_data_handle
+功能描述 : 数据帧处理
+输入参数 : offset:数据起始位
+返回参数 : 无
+*****************************************************************************/
+static void protocol_data_handle(unsigned short offset)
+{
+    unsigned char cmd_type = g_potocol_rx_buf[offset + MSG_ID];
+
+    printf("type = %#x\n", cmd_type);
+    switch (cmd_type) {
+    case MID_RESET:
+        do_mid_reset();
+        break;
+    case MID_GETSTATUS:
+        do_mid_get_status();
+        break;
+    case MID_VERIFY:
+        do_mid_verify();
+        break;
+    case MID_ENROLL:
+        do_mid_enroll();
+        break;
+    case MID_SNAPIMAGE:
+        do_mid_snap_image();
+        break;
+    case MID_GETSAVEDIMAGE:
+        do_mid_get_saved_iamge();
+        break;
+    case MID_UPLOADIMAGE:
+        do_mid_upload_iamge();
+        break;
+    case MID_ENROLL_SINGLE:
+        do_mid_enroll_single();
+        break;
+    case MID_DELUSER:
+        do_mid_deluser();
+        break;
+    case MID_DELALL:
+        do_mid_delall();
+        break;
+    case MID_GETUSERINFO:
+        do_mid_get_user_info();
+        break;
+    case MID_FACERESET:
+        do_mid_face_reset();
+        break;
+    case MID_GET_ALL_USERID:
+        do_mid_get_all_userid();
+        break;
+    case MID_ENROLL_ITG:
+        do_mid_enroll_itg();
+        break;
+    case MID_GET_VERSION:
+        do_mid_get_version();
+        break;
+    case MID_START_OTA:
+        // todo start oat
+        msg_reply_start_ota();
+        break;
+    case MID_STOP_OTA:
+        msg_reply_stop_ota();
+        break;
+    case MID_GET_OTA_STATUS:
+        msg_reply_get_ota_status();
+        break;
+    case MID_OTA_HEADER:
+        msg_reply_ota_header();
+        break;
+    case MID_OTA_PACKET:
+        msg_reply_ota_packet();
+        break;
+    case MID_INIT_ENCRYPTION:
+        do_mid_init_encryption();
+        break;
+    case MID_CONFIG_BAUDRATE:
+        msg_reply_config_baudrate();
+        break;
+    case MID_SET_RELEASE_ENC_KEY:
+        do_mid_set_release_enc_key();
+        break;
+    case MID_SET_DEBUG_ENC_KEY:
+
+        break;
+    case MID_GET_LOGFILE:
+        msg_get_logfile();
+        break;
+    case MID_UPLOAD_LOGFILE:
+        msg_reply_upload_logfile();
+        break;
+    case MID_SET_THRESHOLD_LEVEL:
+        do_mid_set_threshold_level();
+        break;
+    case MID_POWERDOWN:
+        do_mid_power_down();
+        break;
+    case MID_DEBUG_MODE:
+        msg_reply_debug_mode();
+        break;
+    case MID_GET_DEBUG_INFO:
+        msg_reply_get_debug_info();
+        break;
+    case MID_UPLOAD_DEBUG_INFO:
+        msg_reply_upload_debug_info();
+        break;
+    case MID_GETLIBRARY_VERSION:
+        do_mid_get_library_version();
+        break;
+    case MID_DEMOMODE:
+        do_mid_demo_mode();
+        break;
+    // by sync word
+    case CVI_MID_GET_HARDWARE:
+        do_mid_get_hardware();
+        break;
+    case CVI_MID_WRITE_LICENSE:
+        do_mid_write_license();
+        break;
+    case CVI_MID_CAPTURE_IMAGE:
+        do_mid_capture_image();
+        break;
+    default:
+        break;
+    }
+}
+
+int32_t protocol_init(void)
+{
+    //   #error " 请在main函数中添加protocol_init()完成wifi协议初始化,并删除该行"
+    gp_queue_in                   = (unsigned char*)g_queue_buf;
+    gp_queue_out                  = (unsigned char*)g_queue_buf;
+    g_device_running_state.status = 0xff;
+
+    struct sched_param sch_param;
+    pthread_attr_t pthread_attr;
+    pthread_t pthreadId;
+    datalink_init_param_t uart_params;
+
+    uart_params.id       = CONFIG_DATALINK_UART_INDEX;
+    uart_params.baudrate = 115200;
+
+    g_datalink_handles = get_datalink_handles();
+    if (NULL != g_datalink_handles.init) {
+        g_datalink_handles.init(&uart_params);
+    } else {
+        printf("g_datalink_handles.init is NULL!\n");
+        return -1;
+    }
+
+    if (NULL != g_datalink_handles.register_recv_handle) {
+        g_datalink_handles.register_recv_handle(0, protocol_read_data);
+    } else {
+        printf("g_datalink_handles.register_recv_handle is NULL!\n");
+        return -1;
+    }
+
+    if (NULL == g_datalink_handles.send) {
+        printf("g_datalink_handles.register_recv_handle is NULL!\n");
+        return -1;
+    }
+
+    sch_param.sched_priority = 32;
+    pthread_attr_init(&pthread_attr);
+    pthread_attr_setschedpolicy(&pthread_attr, SCHED_RR);
+    pthread_attr_setschedparam(&pthread_attr, &sch_param);
+    pthread_attr_setinheritsched(&pthread_attr, PTHREAD_EXPLICIT_SCHED);
+    pthread_attr_setstacksize(&pthread_attr, 10 * 1024);
+    if (pthread_create(&pthreadId, &pthread_attr, protocol_service_req, NULL) != 0) {
+        printf("%s: threadcreate err\n", __func__);
+        // return;
+    }
+    pthread_setname_np(pthreadId, "protocol_sev3x_req");
+
+    if (pthread_create(&pthreadId, &pthread_attr, protocol_service_res, NULL) != 0) {
+        printf("%s: threadcreate err\n", __func__);
+        // return;
+    }
+    pthread_setname_np(pthreadId, "protocol_sev3x_res");
+
+    /* 通知主控READY */
+    msg_reply_ready();
+    printf("sev3x ready\n");
+    return 0;
+}
+
+void uart_recv_test(int32_t argc, char** argv)
+{
+    if (argc <= 1 || argc >= 4) {
+        printf("1:VERIFY\n");
+        printf("2:GET_ALL_USERID\n");
+        printf("3:DELUSER\n");
+        printf("4 0~29:MID_DELALL ID\n");
+        return;
+    }
+    int type = atoi(argv[1]);
+    if (type == 1) {
+        printf("VERIFY\n");
+        // 0xef 0xaa 0x12 0x0 0x2 0x0 0xa 0x1a
+        unsigned char out[8] = {0xef, 0xaa, 0x12, 0x0, 0x2, 0x0, 0xa, 0x1a};
+        protocol_read_data(out, 8);
+    } else if (type == 2) {
+        printf("GET_ALL_USERID\n");
+        // 0xef 0xaa 0x24 0x0 0x0 0x24
+        unsigned char out[6] = {0xef, 0xaa, 0x24, 0x0, 0x0, 0x24};
+        protocol_read_data(out, 6);
+    } else if (type == 3) {
+        printf("DELUSER\n");
+        // 0xef 0xaa 0x21 0x0 0x0 0x21
+        unsigned char out[6] = {0xef, 0xaa, 0x21, 0x0, 0x0, 0x21};
+        protocol_read_data(out, 6);
+    } else if (type == 4) {
+        printf("MID_DELALL ID\n");
+        // 0xef 0xaa 0x20 0x0 0x2 0x0 id 0x21
+        int id               = atoi(argv[2]);
+        unsigned char out[7] = {0xef, 0xaa, 0x20, 0x0, 0x0, 0x0, 0x21};
+        out[5]               = (unsigned char)id;
+        protocol_read_data(out, 7);
+    }
+}
+ALIOS_CLI_CMD_REGISTER(uart_recv_test, uart_recv, uart_recv_test);

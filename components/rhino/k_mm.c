@@ -24,9 +24,6 @@ extern void debug_cpu_stop(void);
 extern k_mm_region_t g_mm_region[];
 extern int           g_region_num;
 
-extern k_mm_region_t g_mm_region_resv[];
-extern int           g_region_num_resv;
-
 #if RHINO_CONFIG_MM_DEBUG
 #if (RHINO_CONFIG_MM_TRACE_LVL > 0)
 
@@ -59,13 +56,47 @@ void kmm_error(uint32_t mm_status_locked)
 void k_mm_init(void)
 {
     uint32_t e = 0;
+    void    *main_start = g_mm_region[0].start;
+    size_t   main_len   = g_mm_region[0].len;
+
+#if (RHINO_CONFIG_ION_SIZE > 0)
+    /*
+     * Carve the ION reserved heap out of the TOP of the main heap, at runtime.
+     * This keeps the linker script free of any ION knowledge: the address is
+     * derived from the actual heap range (which already excludes the 1 MiB at
+     * the top of DDR owned by the small core), and the size comes from
+     * RHINO_CONFIG_ION_SIZE (set in package.yaml).
+     *
+     * Because the region is removed from the main heap before it is
+     * initialised, ordinary allocations can never fragment it: the ION heap is
+     * isolated exactly like a linker-script carveout would be.
+     */
+    if (main_start != NULL &&
+        main_len > (size_t)RHINO_CONFIG_ION_SIZE + MM_MIN_HEAP_SIZE +
+                   RHINO_CONFIG_MM_TLF_BLK_SIZE) {
+        size_t heap_end = (size_t)main_start + main_len;
+        size_t ion_base = (heap_end - (size_t)RHINO_CONFIG_ION_SIZE) &
+                          ~(size_t)(MM_ION_ALIGN - 1);
+        size_t ion_len  = heap_end - ion_base;
+        kstat_t stat;
+
+        stat = krhino_init_mm_head(&g_kmm_head_resv, (void *)ion_base, ion_len);
+        if (stat == RHINO_SUCCESS) {
+            /* only shrink the main heap when the ION head really came up */
+            main_len = ion_base - (size_t)main_start;
+        } else {
+            g_kmm_head_resv = NULL;
+            printf("WARNING, ION heap init failed(%d), size 0x%lx\r\n",
+                   (int)stat, (unsigned long)ion_len);
+        }
+    }
+#endif
 
     /* init memory region */
-    (void)krhino_init_mm_head(&g_kmm_head, g_mm_region[0].start, g_mm_region[0].len);
+    (void)krhino_init_mm_head(&g_kmm_head, main_start, main_len);
     for (e = 1 ; e < g_region_num ; e++) {
         krhino_add_mm_region(g_kmm_head, g_mm_region[e].start, g_mm_region[e].len);
     }
-    (void)krhino_init_mm_head(&g_kmm_head_resv, g_mm_region_resv[0].start, g_mm_region_resv[0].len);
 }
 
 /* init a region, contain 3 mmblk
@@ -203,8 +234,7 @@ kstat_t krhino_init_mm_head(k_mm_head **ppmmhead, void *addr, size_t len)
 
     NULL_PARA_CHK(ppmmhead);
     NULL_PARA_CHK(addr);
-
-    // C906L will cost about 200ms while using memset
+    // 64MB DDR memset need 20ms
     // memset(addr, 0, len);
 
     /* check paramters, addr and len need algin
@@ -936,6 +966,10 @@ void *krhino_mm_alloc_resv(size_t size)
 {
     void *tmp;
 
+    if (g_kmm_head_resv == NULL) {
+        return NULL;
+    }
+
 #if (RHINO_CONFIG_MM_DEBUG > 0u)
     uint32_t app_malloc = size & AOS_UNSIGNED_INT_MSB;
     size = size & (~AOS_UNSIGNED_INT_MSB);
@@ -982,12 +1016,20 @@ void *krhino_mm_alloc_resv(size_t size)
 
 void krhino_mm_free_resv(void *ptr)
 {
+    if (g_kmm_head_resv == NULL) {
+        return;
+    }
+
     k_mm_free(g_kmm_head_resv, ptr);
 }
 
 void *krhino_mm_realloc_resv(void *oldmem, size_t newsize)
 {
     void *tmp;
+
+    if (g_kmm_head_resv == NULL) {
+        return NULL;
+    }
 
 #if (RHINO_CONFIG_MM_DEBUG > 0u)
     uint32_t app_malloc = newsize & AOS_UNSIGNED_INT_MSB;
@@ -1052,6 +1094,10 @@ size_t krhino_mm_max_free_size_get_resv(void)
     int32_t      index;
     k_mm_list_t *max, *tmp;
     size_t       max_free_block_size = 0;
+
+    if (g_kmm_head_resv == NULL) {
+        return 0;
+    }
 
     /* In order to avoid getting stuck after the exception, the critical zone protection is removed.
        Currently, this interface can only be invoked in exception handling. */

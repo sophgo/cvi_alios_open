@@ -1,15 +1,17 @@
 /*
  * Copyright (C) 2015-2018 Alibaba Group Holding Limited
  */
+#include <errno.h>
+#include <stdint.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <time.h>
-#include "debug_api.h"
-#include "k_compiler.h"
 #include "aos/kernel.h"
+#include "debug_api.h"
 #include "debug/dbg.h"
-#include "aos/errno.h"
-#include <devices/console_uart.h>
+#ifdef CONFIG_KERNEL_RHINO
+#include "k_api.h"
+#include "k_compiler.h"
 
 int backtrace_now(int (*print_func)(const char *fmt, ...));
 void debug_panic_backtrace(char *PC, int *SP, char *LR,
@@ -52,7 +54,6 @@ __attribute__((weak)) void alios_cli_panic_hook()
     return;
 }
 
-extern void hal_reboot(void);
 /* functions followed should defined by arch\...\panic_c.c */
 extern void panicShowRegs(void *context,
                           int (*print_func)(const char *fmt, ...));
@@ -69,7 +70,6 @@ extern int  backtrace_callee(char *PC, int *SP, char *LR,
 volatile uint32_t g_crash_steps = 0;
 volatile uint32_t g_crash_by_NMI = 0;
 volatile uint32_t g_crash_not_reboot = 0;
-uint32_t g_panic_occur = 0;
 
 void debug_cpu_stop(void)
 {
@@ -132,7 +132,7 @@ static void debug_panic_end(void)
         if (g_crash_not_reboot == OS_PANIC_NOT_REBOOT) {
             panic_goto_cli();
         } else if (panicNmiFlagCheck() == 0) {
-            hal_reboot();
+            aos_reboot();
         } else { /* '$' is also effective in release version*/
             panic_goto_cli();
         }        
@@ -365,10 +365,6 @@ void dump_mm_sys_error_info(int (*print_func)(const char *fmt, ...))
     void *pmm_head = g_kmm_head;
     print_func("kernel space mem layout:\r\n");
     dump_mm_all_error_block(pmm_head, print_func);
-
-    void *pmm_head_resv = g_kmm_head_resv;
-    print_func("kernel space mem layout:\r\n");
-    dump_mm_all_error_block(pmm_head_resv, print_func);
 }
 #endif /* RHINO_CONFIG_MM_DEBUG */
 
@@ -419,9 +415,6 @@ void panicHandler(void *context)
 
     stat_save  = g_sys_stat;
     g_sys_stat = RHINO_STOPPED;
-    g_panic_occur = 1;
-
-    console_flush_uart_ringbuffer();
 
     /* g_crash_steps++ before panicHandler */
     if (g_crash_steps > 1 && g_crash_steps < DEBUG_PANIC_STEP_MAX) {
@@ -451,7 +444,6 @@ void panicHandler(void *context)
 #if (RHINO_CONFIG_MM_TLF > 0)
             panic_print("========== Heap Info  ==========\r\n");
             debug_mm_overview(panic_print);
-            debug_mm_overview_resv(panic_print);
 #endif
             g_crash_steps++;
         case 4:
@@ -479,8 +471,6 @@ void panicHandler(void *context)
         case 8:
             panic_print("======== Mutex Waiting =========\r\n");
             debug_mutex_overview(panic_print);
-            panic_print("======== Event Waiting =========\r\n");
-            debug_event_overview(panic_print);
             g_crash_steps++;
         case 9:
 #if RHINO_CONFIG_MM_DEBUG
@@ -521,7 +511,7 @@ void panicHandler(void *context)
     g_crash_by_NMI  = 0;
 }
 
-void debug_fatal_error(kstat_t err, char *file, int line)
+void debug_fatal_error(int err, char *file, int line)
 {
     void *pmm_head = NULL;
     (void)pmm_head;
@@ -547,7 +537,6 @@ void debug_fatal_error(kstat_t err, char *file, int line)
 #if (RHINO_CONFIG_MM_TLF > 0)
     panic_print("========== Heap Info  ==========\r\n");
     debug_mm_overview(panic_print);
-    debug_mm_overview_resv(panic_print);
 #endif
 
     panic_print("========== Task Info  ==========\r\n");
@@ -579,6 +568,12 @@ void debug_set_panic_cli_enable(int enable)
 {
     g_debug_panic_cli = enable;
 }
+#else
+uint32_t debug_cpu_in_crash(void)
+{
+    return 0;
+}
+#endif /*CONFIG_KERNEL_RHINO*/
 
 void debug_init(void)
 {

@@ -12,10 +12,11 @@
 #include <yoc/sysinfo.h>
 #include <yoc/yoc.h>
 
-#ifdef CONFIG_OS_TRACE
+#ifdef CONFIG_OS_TRACE 
 #include <trcTrig.h>
 #include <trcKernelPort.h>
 #endif
+
 
 #ifndef CONFIG_INIT_TASK_STACK_SIZE
 #define INIT_TASK_STACK_SIZE 8192
@@ -24,8 +25,19 @@
 #endif
 static aos_task_t app_task_handle;
 extern int main(void);
+
+static void components_init(void)
+{
+#if defined(AOS_COMP_VFS) && AOS_COMP_VFS
+    extern int aos_vfs_init(void);
+    aos_vfs_init();
+#endif
+}
+
 static void application_task_entry(void *arg)
 {
+    components_init();
+
     main();
 
     aos_task_exit(0);
@@ -40,12 +52,14 @@ int pre_main(void)
 {
     /* kernel init */
     aos_init();
-#ifdef CONFIG_OS_TRACE
+#ifdef CONFIG_OS_TRACE 
     trace_init_data();
 #endif
+
     /* init task */
     aos_task_new_ext(&app_task_handle, "app_task", application_task_entry,
                      NULL, INIT_TASK_STACK_SIZE, AOS_DEFAULT_APP_PRI);
+
     /* kernel start */
     aos_start();
 
