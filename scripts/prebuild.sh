@@ -2,9 +2,18 @@
 
 #osdrv prepare
 if [ ${CHIP_ARCH} == "cv190x" ] ; then
+	MEDIA_INCLUDE_DIR=../../../build/media/include
+	INTERDRV_PATH=../../components/cvi_mmf_sdk/cv190x/cvi_osdrv
 	MW_PATH=../../components/cvi_mmf_sdk/cv190x/cvi_middleware
+	cp -f ${MEDIA_INCLUDE_DIR}/internal/osdrv_uapi/* ${INTERDRV_PATH}/include/common/uapi/
+	cp -f ${MEDIA_INCLUDE_DIR}/internal/comm/* ${INTERDRV_PATH}/include/common/uapi/
+	cp -f ${MEDIA_INCLUDE_DIR}/internal/msg/*.h ${MW_PATH}/../cvi_msg/internal_include/msg/ 2>/dev/null || true
+	cp -f ${MEDIA_INCLUDE_DIR}/release/cvi_defines.h ${INTERDRV_PATH}/include/chip/${CHIP_ARCH}/uapi/defines.h
+	
+	cp -f ${MEDIA_INCLUDE_DIR}/release/*.h ${MW_PATH}/include
 	cp -f ../../../build/media/SensorSupportList/sensor_cfg/sensor_cfg.h ${MW_PATH}/include/
 	cp -f ../../../cvi_mpi/modules/efuse/include/cvi_efuse.h ${MW_PATH}/include/
+	cp -f ${MEDIA_INCLUDE_DIR}/internal/mpi_uapi/*.h ${MW_PATH}/uapi
 fi
 
 # ISP header prepare (equivalent to isp/Makefile prepare_header for DUAL_OS)

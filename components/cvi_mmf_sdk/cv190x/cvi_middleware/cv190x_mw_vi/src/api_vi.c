@@ -614,7 +614,7 @@ CVI_S32 CVI_VI_DumpHwRegisterToFile(VI_PIPE ViPipe, FILE *fp, VI_DUMP_REGISTER_T
 	CHECK_VI_PIPEID_VALID(ViPipe);
 	CHECK_VI_NULL_PTR(fp);
 	CHECK_VI_NULL_PTR(pstRegTbl);
-	return platform_vi_dumphwregistertofile(ViPipe, (void *)fp, pstRegTbl);
+	return platform_vi_dumphwregistertofile(ViPipe, fp, pstRegTbl);
 }
 
 CVI_S32 CVI_VI_RegPmCallBack(VI_DEV ViDev, VI_PM_OPS_S *pstPmOps, void *pvData)

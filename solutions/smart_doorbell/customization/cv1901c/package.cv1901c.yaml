@@ -56,7 +56,6 @@ depends:
   - base: v1.0.0
   - sys: v1.0.0
   - cif: v0.0.1
-  - snsr_i2c: v0.0.1
   - vi: v0.0.1
   - vpss: v1.0.0
   - rgn: v1.0.0

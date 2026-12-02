@@ -98,7 +98,6 @@ SECTIONS
     _cli_region_end = .;
 
     _module_driver_init_begin = .;
-    KEEP(*(SORT(ModuleDriverInit.*)))
     KEEP(*(ModuleDriverInit))
     . = ALIGN(8);
     _module_driver_init_end = .;

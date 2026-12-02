@@ -45,8 +45,6 @@ extern int base_driver_init(void);
 extern void base_driver_exit(void);
 extern int sys_driver_init(void);
 extern void sys_driver_exit(void);
-extern int snsr_i2c_driver_init(void);
-extern void snsr_i2c_driver_exit(void);
 extern int vi_driver_init(void);
 extern void vi_driver_exit(void);
 extern int vpss_driver_init(void);
@@ -1057,7 +1055,6 @@ int MEDIA_VIDEO_Driver_Init()
     MEDIA_CHECK_RET(osal_driver_init(), "osal_driver_init failed");
     MEDIA_CHECK_RET(base_driver_init(), "base_driver_init failed");
     MEDIA_CHECK_RET(sys_driver_init(), "sys_driver_init failed");
-    MEDIA_CHECK_RET(snsr_i2c_driver_init(), "snsr_i2c_driver_init failed");
     MEDIA_CHECK_RET(vc_driver_init(), "vc_driver_init failed");
     MEDIA_CHECK_RET(driver_cif_init(), "driver_cif_init failed");
     MEDIA_CHECK_RET(vi_driver_init(), "vi_driver_init failed");
@@ -1075,7 +1072,6 @@ int MEDIA_VIDEO_Driver_Deinit()
     vi_driver_exit();
     driver_cif_exit();
     vc_driver_exit();
-    snsr_i2c_driver_exit();
     sys_driver_exit();
     base_driver_exit();
     osal_driver_exit();

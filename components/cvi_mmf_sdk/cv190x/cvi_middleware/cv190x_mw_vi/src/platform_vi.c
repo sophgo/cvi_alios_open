@@ -1104,40 +1104,19 @@ CVI_S32 platform_vi_getchnflipmirror(VI_PIPE ViPipe, VI_CHN ViChn, CVI_BOOL *pbF
 }
 
 //TODO diff from linux sdk
-CVI_S32 platform_vi_dumphwregistertofile(VI_PIPE ViPipe, void *buf, VI_DUMP_REGISTER_TABLE_S *pstRegTbl)
+CVI_S32 platform_vi_dumphwregistertofile(VI_PIPE ViPipe, FILE *fp, VI_DUMP_REGISTER_TABLE_S *pstRegTbl)
 {
 	CVI_S32 s32Ret = CVI_SUCCESS;
 	struct ip_info ip_info;
 
 #define DUMP_SIZE 524288
-#define JSON_START_POS 128  /* driver reserves first 128 bytes for metadata */
 
-	UNUSED(pstRegTbl);
-
-	/*
-	 * On this RTOS port phys==virt, so we can pass the caller's buffer
-	 * directly as the driver's write target.
-	 */
-	ip_info.phy_addr = (uint64_t)(uintptr_t)buf;
+	ip_info.phy_addr = (uint64_t)fp;
 	ip_info.size = DUMP_SIZE;
 
 	s32Ret = vi_sdk_dump_register(get_vi_fd(), ViPipe, &ip_info);
 	if (s32Ret != CVI_SUCCESS) {
 		CVI_TRACE_VI(CVI_DBG_ERR, "dump_register fail\n");
-		return s32Ret;
-	}
-
-	/*
-	 * The driver writes JSON starting at buf[JSON_START_POS].  Move it to
-	 * the beginning and NUL-terminate so the caller sees a proper string.
-	 */
-	if (ip_info.size > JSON_START_POS) {
-		CVI_U32 json_len = ip_info.size - JSON_START_POS;
-
-		memmove(buf, (char *)buf + JSON_START_POS, json_len);
-		((char *)buf)[json_len] = '\0';
-	} else {
-		((char *)buf)[0] = '\0';
 	}
 
 	return s32Ret;

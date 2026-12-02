@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-extern CVI_S32 *log_levels;
+extern CVI_S32 log_levels[CVI_ID_BUTT];
 
 static void log_proc_show(int32_t argc, char **argv)
 {

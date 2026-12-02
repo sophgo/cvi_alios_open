@@ -51,7 +51,7 @@ CVI_S32 platform_vi_sendpiperaw(CVI_U32 u32PipeNum, VI_PIPE PipeId[],
 				const VIDEO_FRAME_INFO_S *pstVideoFrame[], CVI_S32 s32MilliSec);
 CVI_S32 platform_vi_querypipestatus(VI_PIPE ViPipe, VI_PIPE_STATUS_S *pstStatus);
 CVI_S32 platform_vi_getpipefd(VI_PIPE ViPipe);
-CVI_S32 platform_vi_dumphwregistertofile(VI_PIPE ViPipe, void *buf, VI_DUMP_REGISTER_TABLE_S *pstRegTbl);
+CVI_S32 platform_vi_dumphwregistertofile(VI_PIPE ViPipe, FILE *fp, VI_DUMP_REGISTER_TABLE_S *pstRegTbl);
 CVI_S32 platform_vi_attachvbpool(VI_PIPE ViPipe, VI_CHN ViChn, VB_POOL VbPool);
 CVI_S32 platform_vi_detachvbpool(VI_PIPE ViPipe, VI_CHN ViChn);
 CVI_S32 platform_vi_setchnattr(VI_PIPE ViPipe, VI_CHN ViChn, VI_CHN_ATTR_S *pstChnAttr);

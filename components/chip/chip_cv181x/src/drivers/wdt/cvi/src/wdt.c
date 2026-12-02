@@ -67,24 +67,9 @@ static inline int wdt_top_in_ms(uint32_t top, uint32_t rate)
 	return (1U << (16 + top)) / (rate / 1000);
 }
 
-/*
- * TOC is a 32-bit down counter clocked at rate / 2^(top_val + 1), so the
- * longest timeout a given top_val can express is
- *     (2^32 - 1) * 2^(top_val + 1) / rate
- * (about 343 s with top_val = 0 and about 130 days with top_val = 15 at
- * 25 MHz). Return 0 when the request does not fit, so the caller can fail
- * instead of programming a shorter timeout than asked for.
- */
-static inline int dw_wdt_top_xlate_toc(uint32_t rate, uint32_t ms, uint32_t top_val, uint32_t *toc)
+static inline int dw_wdt_top_xlate_toc(uint32_t rate, uint32_t ms, uint32_t top_val)
 {
-	uint64_t ticks = (uint64_t)ms * (uint64_t)(rate / 1000U);
-	uint64_t cnt = (ticks >> (top_val + 1)) + 1U;
-
-	if (cnt > 0xFFFFFFFFULL)
-		return -1;
-
-	*toc = (uint32_t)cnt;
-	return 0;
+	return ((ms * (rate / 1000)) >> (top_val + 1)) + 1;
 }
 
 /**
@@ -103,13 +88,10 @@ csi_error_t csi_wdt_set_timeout(csi_wdt_t *wdt, uint32_t ms)
 	int i, top_val = CVI_WDT_MAX_TOP;
 	uint32_t toc;
 
+	if ((ms < 1000) || (ms > 150*1000))
+		return CSI_ERROR;
+
 	/*
-	 * No range restriction here: the caller decides the timeout. The
-	 * granularity of the hardware is one TORR step, so ms is rounded up
-	 * to the next supported timeout; anything at or below the shortest
-	 * step (and ms == 0, used by drv_reboot()) lands on the shortest
-	 * timeout instead of an undefined register value.
-	 *
 	 * Iterate over the timeout values until we find the closest match. We
 	 * always look for >=.
 	 */
@@ -119,11 +101,7 @@ csi_error_t csi_wdt_set_timeout(csi_wdt_t *wdt, uint32_t ms)
 			break;
 		}
 
-	if (top_val < 0)
-		top_val = 0;
-
-	if (dw_wdt_top_xlate_toc(rate, ms, top_val, &toc) != 0)
-		return CSI_ERROR;	/* longer than the 32-bit TOC can express */
+	toc = dw_wdt_top_xlate_toc(rate, ms, top_val);
 
 	cvi_wdt_set_timeout(reg_base, top_val, toc);
 	csi_wdt_feed(wdt);

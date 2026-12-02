@@ -22,12 +22,11 @@ static osal_atomic sys_init_count;
 extern int driver_vi_open(void);
 extern int driver_vi_release(void);
 
-CVI_S32 g_log_level[CVI_ID_BUTT] = { [0 ... CVI_ID_BUTT - 1] = CVI_DBG_WARN};
+CVI_S32 log_levels[CVI_ID_BUTT] = { [0 ... CVI_ID_BUTT - 1] = CVI_DBG_WARN};
 CVI_CHAR const *log_name[8] = {
 	(CVI_CHAR *)"EMG", (CVI_CHAR *)"ALT", (CVI_CHAR *)"CRI", (CVI_CHAR *)"ERR",
 	(CVI_CHAR *)"WRN", (CVI_CHAR *)"NOT", (CVI_CHAR *)"INF", (CVI_CHAR *)"DBG"
 };
-CVI_S32 *log_levels = g_log_level;
 
 
 static CVI_S32 _sys_bind_ioctl(const MMF_CHN_S *pstSrcChn, const MMF_CHN_S *pstDestChn, CVI_U8 is_bind)
@@ -414,7 +413,7 @@ CVI_S32 platform_sys_setlevelconf(LOG_LEVEL_CONF_S *pstConf)
 		return CVI_ERR_SYS_ILLEGAL_PARAM;
 	}
 
-	g_log_level[pstConf->enModId] = pstConf->s32Level;
+	log_levels[pstConf->enModId] = pstConf->s32Level;
 	return CVI_SUCCESS;
 }
 
@@ -427,6 +426,6 @@ CVI_S32 platform_sys_getlevelconf(LOG_LEVEL_CONF_S *pstConf)
 		return CVI_ERR_SYS_ILLEGAL_PARAM;
 	}
 
-	pstConf->s32Level = g_log_level[pstConf->enModId];
+	pstConf->s32Level = log_levels[pstConf->enModId];
 	return CVI_SUCCESS;
 }
