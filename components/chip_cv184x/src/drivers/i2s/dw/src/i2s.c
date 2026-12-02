@@ -340,7 +340,7 @@ I2S_CODE_IN_RAM void dw_i2s_dma_event_cb(csi_dma_ch_t *dma, csi_dma_event_t even
     CSI_PARAM_CHK_NORETVAL(dma);
     csi_i2s_t *i2s = (csi_i2s_t *)dma->parent;
 	csi_i2s_status_t *p_status = (csi_i2s_status_t *)i2s->priv;
-	csi_dma_ch_stop(dma);
+	//csi_dma_ch_stop(dma);
 	//i2s_check_status(i2s);
 	struct i2stx_info *pi2s_tx = i2s_get_i2stx_info(i2s);
     if (event == DMA_EVENT_TRANSFER_ERROR) {/* DMA transfer ERROR */
@@ -1249,6 +1249,14 @@ void csi_i2s_send_stop(csi_i2s_t *i2s)
 {
     int i2s_no = i2s_get_no(i2s->dev.reg_base);
     CSI_PARAM_CHK_NORETVAL(i2s);
+    csi_i2s_status_t *p_status = (csi_i2s_status_t *)i2s->priv;
+
+    if (p_status) {
+        aos_mutex_lock(&p_status->mutex, AOS_WAIT_FOREVER);
+    }
+
+	printf("%s enter\n", __func__);
+    csi_dma_ch_stop(i2s->tx_dma);
 
     switch(i2s_no) {
 		case I2S0:
@@ -1266,13 +1274,15 @@ void csi_i2s_send_stop(csi_i2s_t *i2s)
 		default:
 			break;
     }
-
-    csi_dma_ch_stop(i2s->tx_dma);
     ringbuffer_reset(i2s->tx_buf);
     memset(i2s->tx_buf->buffer, 0, i2s->tx_buf->size);
     i2s_stop(i2s);
-
+	printf("%s end\n", __func__);
     i2s->state.writeable = 0U;
+
+    if (p_status) {
+        aos_mutex_unlock(&p_status->mutex);
+    }
 }
 
 /**
@@ -1284,6 +1294,14 @@ void csi_i2s_receive_stop(csi_i2s_t *i2s)
 {
     int i2s_no = i2s_get_no(i2s->dev.reg_base);
     CSI_PARAM_CHK_NORETVAL(i2s);
+	csi_i2s_status_t *p_status = (csi_i2s_status_t *)i2s->priv;
+
+	if (p_status) {
+		aos_mutex_lock(&p_status->mutex, AOS_WAIT_FOREVER);
+	}
+
+	csi_dma_ch_stop(i2s->rx_dma);
+
 	switch(i2s_no) {
 		case I2S0:
 			i2s0_start_dma = false;
@@ -1301,11 +1319,14 @@ void csi_i2s_receive_stop(csi_i2s_t *i2s)
 			break;
 	}
 
-	csi_dma_ch_stop(i2s->rx_dma);
 	ringbuffer_reset(i2s->rx_buf);
 	memset(i2s->rx_buf->buffer, 0, i2s->rx_buf->size);
 	i2s_stop(i2s);
     i2s->state.readable = 0U;
+
+	if (p_status) {
+		aos_mutex_unlock(&p_status->mutex);
+	}
 }
 
 /**

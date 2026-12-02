@@ -161,6 +161,8 @@ typedef struct _ISP_FSHDR_ATTR_S {
 #define DP_THR_LUT_NUM (5)
 
 typedef struct _ISP_DP_DYNAMIC_MANUAL_ATTR_S {
+	CVI_U16 DarkDefectThresh[DP_THR_LUT_NUM]; /*RW; Range: [0x0, 0xfff]*/
+	CVI_U16 BrightDefectThresh[DP_THR_LUT_NUM]; /*RW; Range: [0x0, 0xfff]*/
 	CVI_U8 DefectCnt1; /*RW; Range: [0x0, 0x10]*/
 	CVI_U8 DefectCnt2; /*RW; Range: [0x0, 0x10]*/
 	CVI_U8 AdvMode; /*RW; Range: [0x0, 0x1]*/
@@ -168,6 +170,8 @@ typedef struct _ISP_DP_DYNAMIC_MANUAL_ATTR_S {
 } ISP_DP_DYNAMIC_MANUAL_ATTR_S;
 
 typedef struct _ISP_DP_DYNAMIC_AUTO_ATTR_S {
+	CVI_U16 DarkDefectThresh[DP_THR_LUT_NUM][ISP_AUTO_ISO_STRENGTH_NUM]; /*RW; Range: [0x0, 0xfff]*/
+	CVI_U16 BrightDefectThresh[DP_THR_LUT_NUM][ISP_AUTO_ISO_STRENGTH_NUM]; /*RW; Range: [0x0, 0xfff]*/
 	CVI_U8 DefectCnt1[ISP_AUTO_ISO_STRENGTH_NUM]; /*RW; Range: [0x0, 0x10]*/
 	CVI_U8 DefectCnt2[ISP_AUTO_ISO_STRENGTH_NUM]; /*RW; Range: [0x0, 0x10]*/
 	CVI_U8 AdvMode[ISP_AUTO_ISO_STRENGTH_NUM]; /*RW; Range: [0x0, 0x1]*/
@@ -178,8 +182,6 @@ typedef struct _ISP_DP_DYNAMIC_ATTR_S {
 	CVI_BOOL Enable; /*RW; Range: [0x0, 0x1]*/
 	ISP_OP_TYPE_E enOpType; /*RW; Range: [0x0, 0x1]*/
 	CVI_U8 UpdateInterval; /*RW; Range: [0x0, 0xff]*/
-	CVI_U16 DarkDefectThresh[DP_THR_LUT_NUM]; /*RW; Range: [0x0, 0xfff]*/
-	CVI_U16 BrightDefectThresh[DP_THR_LUT_NUM]; /*RW; Range: [0x0, 0xfff]*/
 	CVI_U16 DarkDefectThreshOffset; /*RW; Range: [0x0, 0xfff]*/
 	CVI_U16 BrightDefectThreshOffset; /*RW; Range: [0x0, 0xfff]*/
 	CVI_U8 TransitionWeight; /*RW; Range: [0x0, 0xff]*/
@@ -315,9 +317,9 @@ typedef struct _ISP_DRC_MANUAL_ATTR_S {
 } ISP_DRC_MANUAL_ATTR_S;
 
 typedef struct _ISP_DRC_AUTO_ATTR_S {
-	CVI_U8 Strength[ISP_AUTO_ISO_STRENGTH_NUM]; /*RW; Range: [0x0, 0xff]*/
-	CVI_U8 StrengthMin[ISP_AUTO_ISO_STRENGTH_NUM]; /*RW; Range: [0x0, 0xff]*/
-	CVI_U8 StrengthMax[ISP_AUTO_ISO_STRENGTH_NUM]; /*RW; Range: [0x0, 0xff]*/
+	CVI_U8 Strength[ISP_AUTO_LV_NUM]; /*RW; Range: [0x0, 0xff]*/
+	CVI_U8 StrengthMin[ISP_AUTO_LV_NUM]; /*RW; Range: [0x0, 0xff]*/
+	CVI_U8 StrengthMax[ISP_AUTO_LV_NUM]; /*RW; Range: [0x0, 0xff]*/
 } ISP_DRC_AUTO_ATTR_S;
 
 typedef struct _ISP_DRC_ATTR_S {
@@ -340,8 +342,9 @@ typedef struct _ISP_DRC_ATTR_S {
 	CVI_U16 AdaptiveLowStr; /*RW; Range: [0x0, 0xfff]*/
 	CVI_U16 AdaptiveHighStr; /*RW; Range: [0x0, 0xfff]*/
 	CVI_U16 AdaptiveRatio; /*RW; Range: [0x0, 0x3e8]*/
-	CVI_U8 ColorProtStr; /*RW; Range: [0x0, 0xff]*/
-	CVI_U16 ColorProtThr; /*RW; Range: [0x0, 0xfff]*/
+	CVI_U8 ColorSuppStr; /*RW; Range: [0x0, 0x20]*/
+	CVI_U8 ColorSuppThr; /*RW; Range: [0x0, 0x40]*/
+	CVI_U8 ColorSuppLow; /*RW; Range: [0x0, 0xff]*/
 	ISP_DRC_MANUAL_ATTR_S stManual;
 	ISP_DRC_AUTO_ATTR_S stAuto;
 } ISP_DRC_ATTR_S;
@@ -905,6 +908,8 @@ typedef struct _ISP_LDCI_ATTR_S {
 	ISP_OP_TYPE_E enOpType; /*RW; Range: [0x0, 0x1]*/
 	CVI_U8 UpdateInterval; /*RW; Range: [0x0, 0xff]*/
 	CVI_U8 BlockNum; /*RW; Range: [0x4, 0x3e]*/
+	CVI_U8 DRCLinkEnable; /*RW; Range: [0x0, 0x1]*/
+	CVI_U8 DRCLinkAtten[17]; /*RW; Range: [0x0, 0xff]*/
 	ISP_LDCI_MANUAL_ATTR_S stManual;
 	ISP_LDCI_AUTO_ATTR_S stAuto;
 } ISP_LDCI_ATTR_S;

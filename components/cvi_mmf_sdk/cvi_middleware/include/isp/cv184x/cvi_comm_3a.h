@@ -128,12 +128,12 @@ typedef struct _ISP_AE_ATTR_S {
 	CVI_BOOL bEnableFaceAE;
 	CVI_U8 u8FaceTargetLuma; /*RW; Range:[0x1, 0xFF]*/
 	CVI_U8 u8FaceWeight; /*RW; Range:[0x0, 0x64]*/
-	CVI_U8 u8HighLightLumaThr;
-	CVI_U8 u8HighLightBufLumaThr;
-	CVI_U8 u8LowLightLumaThr;
-	CVI_U8 u8LowLightBufLumaThr;
+	CVI_U8 u8HighLightLumaThr[LV_TOTAL_NUM];
+	CVI_U8 u8HighLightBufLumaThr[LV_TOTAL_NUM];
+	CVI_U8 u8LowLightLumaThr[LV_TOTAL_NUM];
+	CVI_U8 u8LowLightBufLumaThr[LV_TOTAL_NUM];
 	CVI_BOOL bHistogramAssist;
-	CVI_U16 u16AEStrategyThr; /*RW; Range:[0x1, 0x3E8]*/
+	CVI_U16 u16AEStrategyThr[LV_TOTAL_NUM]; /*RW; Range:[0x1, 0x3E8]*/
 	CVI_U16 u16StsWithWBGainStr; /*RW; Range:[0x0, 0x1000]*/
 	CVI_U32	au32Reserve[AE_ATTR_RESERVE_SIZE]; /*RW; Range:[0x0, 0x7FFFFFFF]*/
 } ISP_AE_ATTR_S;
@@ -502,7 +502,7 @@ typedef enum _ISP_CTRL_CMD_E {
 } ISP_CTRL_CMD_E;
 
 
-#define AWB_DBG_VER	(12)
+#define AWB_DBG_VER	(13)
 #define AWB_SENSOR_NUM (3)
 #define AWB_DBG_W	(64)
 #define AWB_DBG_H	(32)
@@ -562,6 +562,23 @@ typedef struct _AWB_DBG_S {
 	CVI_U16 u16P_ctWgt[2][AWB_DBG_W*AWB_DBG_H];    // CT bin weight (0-1024), 0=excluded
 	CVI_U16 u16P_outdoorWgt[2][AWB_DBG_W*AWB_DBG_H]; // outdoor bin weight (0-256), 0=disabled/excluded
 	CVI_U32 u32P_finalWgt[2][AWB_DBG_W*AWB_DBG_H]; // final contribution used by debug heatmap
+	// Per-block CT/luma raw values (DBG_VER >= 13). Must stay appended at struct end for old-tool compat.
+	CVI_U16 u16P_colorTemp[2][AWB_DBG_W*AWB_DBG_H]; // per-block equivalent color temp(K), 0=off-curve/invalid
+	CVI_U16 u16P_luma[2][AWB_DBG_W*AWB_DBG_H];      // per-block raw luma value (G)
+	// AWB CT cluster zones (DBG_VER >= 13), per frame [LE,SE], RGain domain (client: AWB_GAIN_BASE/RGain -> X)
+	CVI_U16 u16CTZone1StartR[2];  // primary cluster zone start RGain
+	CVI_U16 u16CTZone1EndR[2];    // primary cluster zone end RGain
+	CVI_U16 u16CTZone2StartR[2];  // secondary cluster zone start RGain
+	CVI_U16 u16CTZone2EndR[2];    // secondary cluster zone end RGain
+	CVI_U16 u16CTZone2Ratio[2];   // secondary blend ratio(%), 0 = secondary zone disabled
+	// AWB indoor/outdoor cluster zones (DBG_VER >= 13), per frame [LE,SE], RGain domain
+	CVI_U16 u16OutdoorZoneStartR[2];      // outdoor main zone start RGain
+	CVI_U16 u16OutdoorZoneEndR[2];        // outdoor main zone end RGain
+	CVI_U16 u16OutdoorLocalZoneStartR[2]; // outdoor local zone start RGain
+	CVI_U16 u16OutdoorLocalZoneEndR[2];   // outdoor local zone end RGain
+	CVI_U16 u16OutdoorLocalRatio[2];      // local blend ratio (1/128), 0=disabled
+	CVI_U16 u16OutdoorRatio[2];           // indoor/outdoor mix ratio (1/256)
+	CVI_U8  u8OutdoorEnable[2];           // 1 = indoor/outdoor feature enabled this frame
 } s_AWB_DBG_S;
 
 

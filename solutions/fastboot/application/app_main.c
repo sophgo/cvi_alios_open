@@ -13,6 +13,7 @@
 #include "cvi_param.h"
 #include "cvi_msg_server.h"
 #include "app_param.h"
+#include "ipcm_custom.h"
 #include <drv/pwm.h>
 #include <drv/tick.h>
 
@@ -155,6 +156,20 @@ int main(int argc, char *argv[])
 	//ipcm_driver_test_init();
 
 	CVI_MSG_Init();
+
+	PoolConfig *cust_config;
+	cust_config = (PoolConfig *)malloc(sizeof(PoolConfig) + 3 * sizeof(BlockConfig));
+	cust_config->num = 3;
+	cust_config->blk_conf[0].size = 64;
+	cust_config->blk_conf[0].num = 2;
+	cust_config->blk_conf[1].size = 128;
+	cust_config->blk_conf[1].num = 3;
+	cust_config->blk_conf[2].size = 256;
+	cust_config->blk_conf[2].num = 4;
+	ipcm_cust_srv_init(cust_config);
+	free(cust_config);
+	cust_config = NULL;
+
 	t6 = csi_tick_get_us();
 
 	// ipcm_anon_init();

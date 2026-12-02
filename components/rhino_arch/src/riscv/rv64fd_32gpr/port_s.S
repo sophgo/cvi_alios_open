@@ -40,6 +40,20 @@
 @                                 EQUATES
 @******************************************************************************/
 .equ RISCV_MSTATUS_MIE,        (1<<3)       /*machine-level interrupt bit*/
+.equ RISCV_MIP_MSIP,           (1<<3)       /*machine software interrupt pending*/
+
+/* Upper bound for the MSIP handshake spins in cpu_task_switch / the switch
+ * handler. Writing VIC_TSPDR is expected to raise MSIP within a handful of
+ * cycles, so this limit is ~3 orders of magnitude above the real latency and
+ * will not be reached in normal operation.
+ *
+ * It exists so that a VIC which never responds cannot park the core in a spin
+ * loop with interrupts disabled -- strictly worse than the missed-switch bug
+ * the handshake fixes. Kept deliberately modest (worst case well under a
+ * millisecond, still thousands of times the expected latency) so that in that
+ * failure mode the system stays slow-but-responsive enough to be diagnosed,
+ * rather than spending milliseconds in every context switch. */
+.equ RHINO_TSPDR_SPIN_LIMIT,   0x10000
 
 /******************************************************************************
 @                        CODE GENERATION DIRECTIVES
@@ -67,8 +81,29 @@ cpu_intrpt_restore:
 @******************************************************************************/
 cpu_task_switch:
     li      t0, VIC_TSPDR
-    li      t2, 0x1    
+    li      t2, 0x1
     sw      t2, 0(t0)
+
+    /* Order the request store before the MSIP poll below. */
+    fence   iorw, iorw
+
+    /* Do not return until the switch request is actually pending. Without this
+     * the caller can restore MIE before the VIC has raised MSIP: the software
+     * interrupt is then never taken, the sleeping task resumes with
+     * task_state == K_SLEEP and re-inserts itself into the tick list, which
+     * collapses into a self loop and hangs the core with interrupts disabled.
+     *
+     * The spin is bounded. If the VIC never raises MSIP we return early and
+     * leave the request pending, instead of parking the core here with MIE
+     * already off (strictly worse than the missed-switch bug being fixed). */
+    li      t1, RHINO_TSPDR_SPIN_LIMIT
+.Ltask_switch_wait_pending:
+    csrr    t3, mip
+    andi    t3, t3, RISCV_MIP_MSIP
+    bnez    t3, .Ltask_switch_pending_ok
+    addi    t1, t1, -1
+    bnez    t1, .Ltask_switch_wait_pending
+.Ltask_switch_pending_ok:
     ret
 
 cpu_intrpt_switch:
@@ -245,8 +280,22 @@ __task_switch_nosave:
     lwu     sp, (a2)
 
     li      t0, VIC_TSPDR
-    li      t2, 0x0    
+    li      t2, 0x0
     sw      t2, 0(t0)
+
+    /* Confirm the previous request is withdrawn before restoring the incoming
+     * task. A stale MSIP left over from this switch would make the next
+     * cpu_task_switch() poll succeed immediately and return without the request
+     * ever having been propagated. Bounded for the same reason as above. */
+    fence   iorw, iorw
+    li      t1, RHINO_TSPDR_SPIN_LIMIT
+.Ltask_switch_wait_clear:
+    csrr    t3, mip
+    andi    t3, t3, RISCV_MIP_MSIP
+    beqz    t3, .Ltask_switch_cleared_ok
+    addi    t1, t1, -1
+    bnez    t1, .Ltask_switch_wait_clear
+.Ltask_switch_cleared_ok:
 
     lwu     t0, (124 +124)(sp)
     csrs    mstatus, t0

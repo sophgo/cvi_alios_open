@@ -524,7 +524,7 @@ int cvi_dma_init(dw_dma_t *dma, int8_t ctrl_id, unsigned long reg_base, uint32_t
 
 	dw_init(dma);
 
-	dma_array[ctrl_id]->nr_channels = DW_DMA_MAX_NR_CHANNELS;
+	//dma_array[ctrl_id]->nr_channels = DW_DMA_MAX_NR_CHANNELS;
 
 	dma->regs = (struct dw_dma_regs *)reg_base;
 	dma->idx = 0;
@@ -782,7 +782,6 @@ void cvi_dma_ch_detach_callback(int ctrl_idx, int ch_idx)
 	dw_dma_t *dma = dma_array[ctrl_idx];
 	struct dw_dma_channel *dwc = &dma->chans[ch_idx];
 
-	dwc->callback = NULL;
 	dwc->callback = NULL;
 }
 

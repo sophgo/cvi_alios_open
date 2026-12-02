@@ -10,6 +10,7 @@
 #include <sys/time.h>
 #include <stdarg.h>
 #include <stdlib.h>
+#include <string.h>
 #include <k_api.h>
 #include <aos/kernel.h>
 #ifdef CONFIG_AOS_LWIP
@@ -184,6 +185,55 @@ _ssize_t _read_r(struct _reent *ptr, int fd, void *buf, size_t nbytes)
     }
 }
 
+/*
+ * stdout capture: while active, what the capturing task writes to
+ * stdout/stderr is stored in a buffer instead of going to the uart. Other
+ * tasks and irq context are not affected. Used by cvi_msg to fetch the text
+ * of the `proc_xxx` cli commands.
+ */
+static volatile ktask_t *g_cap_task;
+static char *volatile g_cap_buf;
+static size_t g_cap_max;
+static size_t g_cap_len;
+static int g_cap_truncated;
+
+void stdout_capture_begin(char *buf, size_t max)
+{
+    g_cap_len = 0;
+    g_cap_max = max;
+    g_cap_truncated = 0;
+    g_cap_task = krhino_cur_task_get();
+    g_cap_buf = buf;
+}
+
+size_t stdout_capture_end(int *truncated)
+{
+    g_cap_buf = NULL;
+    g_cap_task = NULL;
+    if (truncated) {
+        *truncated = g_cap_truncated;
+    }
+    return g_cap_len;
+}
+
+static int stdout_capture_write(const void *buf, size_t nbytes)
+{
+    size_t n = nbytes;
+
+    if (g_cap_buf == NULL || aos_irq_context() || krhino_cur_task_get() != g_cap_task) {
+        return 0;
+    }
+
+    if (n > g_cap_max - g_cap_len) {
+        n = g_cap_max - g_cap_len;
+        g_cap_truncated = 1;
+    }
+    memcpy(g_cap_buf + g_cap_len, buf, n);
+    g_cap_len += n;
+
+    return 1;
+}
+
 _ssize_t _write_r(struct _reent *ptr, int fd, const void *buf, size_t nbytes)
 {
     int ret = -1;
@@ -207,6 +257,9 @@ _ssize_t _write_r(struct _reent *ptr, int fd, const void *buf, size_t nbytes)
 #endif
 #endif
     } else if ((fd == STDOUT_FILENO) || (fd == STDERR_FILENO)) {
+        if (stdout_capture_write(buf, nbytes)) {
+            return nbytes;
+        }
     #if defined(AOS_COMP_CLI) && (AOS_COMP_CLI > 0)
         extern int uart_write(const void *buf, size_t size);
         uart_write(buf, nbytes);
