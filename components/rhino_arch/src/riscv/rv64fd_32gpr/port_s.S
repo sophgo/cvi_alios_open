@@ -276,6 +276,7 @@ Stspend_Handler:
     add      sp, sp, t0
     vsb.v    v24, (sp)
 #elif (__riscv_v == 1000000)
+    csrwi    vstart, 0
     vs8r.v   v0, (sp)
     add      sp, sp, t0
     vs8r.v   v8, (sp)
@@ -326,6 +327,7 @@ __task_switch_nosave:
     vlb.v    v24, (sp)
     add      sp, sp, t0
 #elif (__riscv_v == 1000000)
+    csrwi    vstart, 0
     vl8r.v   v0, (sp)
     add      sp, sp, t0
     vl8r.v   v8, (sp)
@@ -335,14 +337,14 @@ __task_switch_nosave:
     vl8r.v   v24, (sp)
     add      sp, sp, t0
 #endif
-    lwu     t0, (0 +0)(sp)
-    lwu     t1, (4 +4)(sp)
-    lwu     t2, (8 +8)(sp)
+    ld      t0, (0 +0)(sp)
+    ld      t1, (4 +4)(sp)
+    ld      t2, (8 +8)(sp)
     vsetvl  zero, t0, t1
     csrw    vstart, t2
-    lwu     t2, (12 +12)(sp)
+    ld      t2, (12 +12)(sp)
     csrw    vxsat, t2
-    lwu     t2, (16 +16)(sp)
+    ld      t2, (16 +16)(sp)
     csrw    vxrm, t2
     addi    sp, sp, (20+20)
 #endif /*__riscv_vector*/
